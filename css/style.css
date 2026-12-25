@@ -219,8 +219,16 @@ button { cursor: pointer; }
 .grid td.tm.empty { color: transparent; }
 .grid tr.passrow td { color: #85888c; }
 .grid tr.passrow td.tm { color: #85888c; font-weight: 500; }
+.grid tr.timrow { cursor: pointer; -webkit-user-select: none; user-select: none; }
 .grid tr.timrow:active td { background: #dfe3e8; }
 .grid tr.now td { background: #fff5bf !important; }
+/* タップで選んだ停車駅の行（進段）: 実機タブレットの動画同様、行全体を鮮やかな黄橙色に。
+   駅名欄をやや濃い橙（#f39814）、時刻欄を黄橙（#f6a81c）にして文字は黒のままくっきり表示。 */
+.grid tr.selrow td { background: #f6a81c !important; color: #111 !important; }
+.grid tr.selrow td.st { background: #f39814 !important; font-weight: 700; }
+.grid tr.selrow td.tm { font-weight: 600; }
+.grid tr.selrow td.sym { color: #111 !important; }
+.grid tr.selrow td .wait { color: #111; }
 .grid tr.origrow td.st, .grid tr.destrow td.st { font-weight: 600; }
 .grid td .wait { display: inline-block; transform: translateY(.5px); }
 .note-bar {

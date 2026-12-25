@@ -25,10 +25,27 @@
   };
   const LINE_ORDER = ['NH', 'TK', 'GN', 'MY', 'MU', 'TT', 'TA', 'CH', 'ST', 'TB', 'BS', 'IY', 'HM', 'KM', 'TH'];
   const TYPE_ORDER = ['普通', '準急', '急行', '快急', '特急', '快特', 'μＳ'];
-  // 運転士用の略称表示（参考写真に合わせた表示用の短縮。検索・一覧は正式名）
+  // 運転士用の略称表示（ユーザー指定の駅名短縮一覧。表示時のみ適用し、検索・一覧・データは正式名）
   const SHORT_NAME = {
-    '東岡崎': '岡崎', '名鉄名古屋': '名古屋', '名鉄一宮': '一宮', '名鉄岐阜': '岐阜',
-    '名電山中': '山中', '名電長沢': '長沢', '名電赤坂': '赤坂', '小田渕': '小田',
+    // 河和線
+    '河和口': '河口', '知多武豊': '武豊', '知多半田': '半田', '住吉町': '住吉', '半田口': '半口',
+    '阿久比': '阿久', '巽ヶ丘': '巽丘', '巽ケ丘': '巽丘', '八幡新田': '新田',
+    '南加木屋': '南加', '加木屋中ノ池': '中池', '高横須賀': '高横', '太田川': '太田',
+    // 常滑・空港線
+    '豊田本町': '豊本', '大同町': '大同', '聚楽園': '楽園', '新日鉄前': '日鉄', '尾張横須賀': '尾横',
+    '新舞子': '舞子', '西ノ口': '西口', 'りんくう常滑': 'りんくう', '中部国際空港': '空港',
+    // 名古屋本線
+    '名電赤坂': '赤坂', '名電長沢': '長沢', '名電山中': '山中', '東岡崎': '東岡', '岡崎公園前': '岡公',
+    '矢作橋': '矢作', '一ツ木': '一木', '富士松': '富松', '中京競馬場前': '中京', '左京山': '佐山',
+    '本星崎': '星崎', '神宮前': '神宮', '名鉄名古屋': '名古', '東枇杷島': '東枇杷', '西枇杷島': '西枇杷',
+    '二ツ杁': '二杁', '新川橋': '新川', '須ヶ口': '須口', '須ケ口': '須口', '丸ノ内': '丸内',
+    '新清洲': '清須', '国府宮': '国宮', '島氏永': '島氏', '妙興寺': '妙寺', '名鉄一宮': '一宮',
+    '今伊勢': '今勢', '新木曽川': '新木曽', '木曽川堤': '木堤', '名鉄岐阜': '岐阜',
+    // 犬山線
+    '下小田井': '下小', '中小田井': '中小', '上小田井': '上小', '徳重・名古屋芸大': '徳重', '大山寺': '大寺',
+    '木津用水': '用水', '犬山口': '犬口', '犬山遊園': '遊園', '新鵜沼': '鵜沼',
+    // 既存の短縮（指定一覧と重複しないものは維持）
+    '小田渕': '小田',
   };
   const MARK_CYCLE = ['M', 'μ', 'S', ''];
   const BADGE_CYCLE = ['簡', '指', '空', ''];
@@ -293,6 +310,8 @@
       const name = S.stations[st[r.i][0]] || '';
       if (!r.isPass) {
         tr.classList.add('timrow');
+        tr.setAttribute('role', 'button');
+        tr.title = 'タップで停車駅を選択（進段）';
         if (r.i === firstTimed) tr.classList.add('origrow');
         if (r.i === lastTimed) tr.classList.add('destrow');
       } else {
@@ -350,6 +369,57 @@
     }
     table.classList.toggle('fill', rows.length <= MIN_ROWS);
     table.appendChild(tbody);
+    applyRowSelection(false);
+  }
+
+  // ------------------------------------------------------------------ 進段（タップで選んだ停車駅の行を黄橙色に）
+  // 選んだ駅は列車ごとに S.edits.sel（停車駅の station index）として localStorage に保存する。
+  function applyRowSelection(scroll) {
+    const sel = S.edits.sel != null ? Number(S.edits.sel) : null;
+    let target = null;
+    document.querySelectorAll('#ttGrid tr[data-idx]').forEach((r) => {
+      const on = sel != null && Number(r.dataset.idx) === sel;
+      r.classList.toggle('selrow', on);
+      if (on) { r.setAttribute('aria-current', 'true'); target = r; } else r.removeAttribute('aria-current');
+    });
+    if (scroll && target) scrollRowToUpperArea(target);
+  }
+
+  // 選んだ行が表の上部（約28%）に来るようにグリッドだけを滑らかにスクロールし、先の駅も見えるようにする
+  function scrollRowToUpperArea(tr) {
+    const wrap = $('gridWrap');
+    if (!wrap) return;
+    const wr = wrap.getBoundingClientRect();
+    const rr = tr.getBoundingClientRect();
+    const max = Math.max(0, wrap.scrollHeight - wrap.clientHeight);
+    const top = Math.max(0, Math.min(max, wrap.scrollTop + (rr.top - wr.top) - wrap.clientHeight * 0.28));
+    try { wrap.scrollTo({ top, behavior: 'smooth' }); }
+    catch (e) { wrap.scrollTop = top; }
+  }
+
+  // タップした停車駅行を進段選択（同じ行をもう一度タップで解除）
+  function toggleRowSelection(i) {
+    const sel = S.edits.sel != null ? Number(S.edits.sel) : null;
+    const next = sel === i ? null : i;
+    if (next == null) delete S.edits.sel; else S.edits.sel = next;
+    saveEdits();
+    applyRowSelection(true);
+    if (next != null) {
+      const s = S.train && S.train.st && S.train.st[i];
+      const name = s ? (S.stations[s[0]] || '') : '';
+      // 走行地点が未入力、または自動セットのままなら、選んだ駅名（短縮表示）に合わせる
+      if (name) setRunAuto(shortName(name));
+    }
+  }
+
+  // 右パネル「走行地点」への自動セット（手入力があれば上書きしない）
+  function setRunAuto(name) {
+    if (!S.edits.run || S.edits.runAuto) {
+      S.edits.run = name;
+      S.edits.runAuto = true;
+      saveEdits();
+      $('fRun').value = name;
+    }
   }
 
   function renderSide() {
@@ -497,12 +567,7 @@
     $('saDep').title = stop.dep != null ? `${fmtMin(stop.dep)}発` : '終着（発時刻なし）';
     $('saArr').title = stop.arr != null ? `${fmtMin(stop.arr)}着` : '始発（着時刻なし）';
     // 右パネルの走行地点にも接近駅名を表示（手入力があれば尊重）
-    if (!S.edits.run || S.edits.runAuto) {
-      S.edits.run = nm;
-      S.edits.runAuto = true;
-      saveEdits();
-      $('fRun').value = nm;
-    }
+    setRunAuto(nm);
     $('stopAlert').hidden = false;
     document.querySelector('.left').classList.add('alerting');
     fitTextWidth($('saStation'), 16);
@@ -642,7 +707,7 @@
     const matches = d.byNo.get(q) || [];
     if (matches.length === 1) {
       setTrain(S.day, matches[0]._idx);
-      toast(`${matches[0].no}列車（${shortName(matches[0].o)} → ${shortName(matches[0].d)}）`);
+      toast(`${matches[0].no}列車（${matches[0].o} → ${matches[0].d}）`);
       return;
     }
     if (matches.length > 1) {
@@ -904,6 +969,13 @@
       $('btnStart').textContent = S.running ? '乗務中（タップで終了）' : '乗務開始';
       if (S.running) { updateRunningHighlight(new Date()); checkStopAlert(new Date()); toast('乗務開始: 現在時刻から次の停車駅を表示します'); }
       else { $('nextStop').hidden = true; updateRunningHighlight(new Date()); }
+    });
+
+    // timetable grid: 停車駅の行をタップで選択（進段）
+    $('ttGrid').addEventListener('click', (e) => {
+      const tr = e.target.closest('tr[data-idx]');
+      if (!tr || !tr.classList.contains('timrow')) return;
+      toggleRowSelection(Number(tr.dataset.idx));
     });
 
     // number modal
