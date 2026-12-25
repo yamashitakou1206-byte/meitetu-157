@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b1c1e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>名鉄 運転士用スタフ風タイムテーブル</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- ===== Top bar ===== -->
+  <header class="topbar">
+    <button class="list-link" id="btnList" type="button"><span class="chev">‹</span> 列車一覧</button>
+    <button class="title" id="btnDayTitle" type="button" aria-haspopup="true">
+      <span id="titleLine">名古屋本線</span> (<span id="titleDay">平日</span>)
+    </button>
+    <div class="top-actions">
+      <span class="sun" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="20" height="20"><circle cx="12" cy="12" r="4.2" fill="#222"/><g stroke="#222" stroke-width="2" stroke-linecap="round"><line x1="12" y1="1.8" x2="12" y2="4.4"/><line x1="12" y1="19.6" x2="12" y2="22.2"/><line x1="1.8" y1="12" x2="4.4" y2="12"/><line x1="19.6" y1="12" x2="22.2" y2="12"/><line x1="4.8" y1="4.8" x2="6.6" y2="6.6"/><line x1="17.4" y1="17.4" x2="19.2" y2="19.2"/><line x1="4.8" y1="19.2" x2="6.6" y2="17.4"/><line x1="17.4" y1="6.6" x2="19.2" y2="4.8"/></g></svg>
+      </span>
+      <button id="btnDim" class="square" type="button" aria-label="画面を暗く">−</button>
+      <button id="btnBright" class="square" type="button" aria-label="画面を明るく">＋</button>
+      <button id="btnMenu" class="dots" type="button" aria-label="メニュー"><span></span><span></span><span></span></button>
+    </div>
+  </header>
+
+  <!-- ===== Train header band ===== -->
+  <section class="train-head" id="trainHead">
+    <button class="train-mark" id="btnMark" type="button" title="列車記号（タップで切替）">M</button>
+    <div class="train-type" id="trainType">普通</div>
+    <div class="car-block">
+      <label class="cars" title="両数（タップで編集）">
+        <input id="carNum" type="text" inputmode="numeric" maxlength="2" value="4" aria-label="両数">
+        <span class="ryo">両</span>
+      </label>
+      <button class="tsuko" id="tsukoBadge" type="button" aria-pressed="true" title="通告表示の切替">通告</button>
+    </div>
+  </section>
+
+  <!-- ===== Main row ===== -->
+  <div class="main-row">
+
+    <div class="left">
+      <!-- sub header -->
+      <section class="subhead">
+        <div class="sub-left">
+          <div class="sub-row">
+            <span class="k">発</span>
+            <span class="v" id="origName">岡崎</span>
+          </div>
+          <div class="sub-row">
+            <span class="k">着</span>
+            <span class="v strong" id="destName">伊奈</span>
+          </div>
+        </div>
+        <div class="sub-mid">
+          <div class="sub-row setno">
+            <span class="lbl">設定番号</span>
+            <input id="setNo" type="text" maxlength="6" value="0001" inputmode="numeric" aria-label="設定番号">
+          </div>
+          <button class="sub-row trainno" id="btnTrainNo" type="button" title="列車番号を入力">
+            <span id="trainNo">980</span><span class="retsu">列車</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- timetable grid -->
+      <div class="grid-wrap" id="gridWrap">
+        <table class="grid" id="ttGrid" aria-label="停車駅時刻"></table>
+      </div>
+      <div class="note-bar" id="noteBar" hidden></div>
+    </div>
+
+    <!-- right panel -->
+    <aside class="side">
+      <button class="side-head start" id="btnStart" type="button" aria-pressed="false">乗務開始</button>
+
+      <div class="clock-box">
+        <svg class="clock" id="clockSvg" viewBox="0 0 100 100" aria-hidden="true">
+          <circle cx="50" cy="50" r="47.5" fill="#ffffff" stroke="#111" stroke-width="2.4"/>
+          <g id="ticks"></g>
+          <g id="nums"></g>
+          <line id="hHand" x1="50" y1="50" x2="50" y2="27" stroke="#111" stroke-width="3.4" stroke-linecap="round"/>
+          <line id="mHand" x1="50" y1="50" x2="50" y2="14" stroke="#111" stroke-width="2.2" stroke-linecap="round"/>
+          <line id="sHand" x1="50" y1="57" x2="50" y2="10" stroke="#e0302c" stroke-width="1.2" stroke-linecap="round"/>
+          <circle cx="50" cy="50" r="2.6" fill="#111"/>
+        </svg>
+        <div class="digi" id="digi">09 : 18 : 06</div>
+        <div class="next-stop" id="nextStop" hidden></div>
+      </div>
+
+      <div class="field">
+        <div class="f-head">走行地点</div>
+        <input id="fRun" class="f-input" type="text" autocomplete="off">
+      </div>
+
+      <div class="field">
+        <div class="f-head">先頭車号</div>
+        <div class="f-row">
+          <input id="fCar" class="f-input center" type="text" inputmode="numeric" autocomplete="off">
+          <button id="fCarBadge" class="badge" type="button" title="記号（タップで切替）">簡</button>
+        </div>
+      </div>
+
+      <div class="side-head2">運転概況確認</div>
+
+      <div class="field">
+        <div class="f-head green">徐行</div>
+        <textarea id="fSlow" class="f-area" rows="2" spellcheck="false"></textarea>
+      </div>
+
+      <div class="field grow">
+        <div class="f-head amber">個人通告</div>
+        <textarea id="fNote" class="f-area grow" rows="5" spellcheck="false"></textarea>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ===== Overlays ===== -->
+  <!-- train number input modal -->
+  <div class="overlay" id="ovNumber" hidden>
+    <div class="modal num-modal" role="dialog" aria-modal="true" aria-label="列車番号入力">
+      <div class="modal-head">
+        <span>列車番号を入力</span>
+        <button class="x" data-close="ovNumber" type="button" aria-label="閉じる">✕</button>
+      </div>
+      <div class="num-input-row">
+        <input id="numInput" type="text" inputmode="text" autocomplete="off" placeholder="例: 980 / 840A" aria-label="列車番号">
+        <button id="numGo" type="button">検索</button>
+      </div>
+      <div class="day-suggest" id="numDayHint"></div>
+      <div class="suggest" id="numSuggest"></div>
+      <div class="num-result" id="numResult"></div>
+    </div>
+  </div>
+
+  <!-- train list drawer -->
+  <div class="overlay drawer" id="ovList" hidden>
+    <div class="list-panel" role="dialog" aria-modal="true" aria-label="列車一覧">
+      <div class="modal-head">
+        <span>列車一覧</span>
+        <button class="x" data-close="ovList" type="button" aria-label="閉じる">✕</button>
+      </div>
+      <div class="list-controls">
+        <div class="seg" id="listDaySeg">
+          <button data-day="weekday" class="on" type="button">平日</button>
+          <button data-day="holiday" type="button">土・休日</button>
+        </div>
+        <input id="listSearch" type="search" placeholder="列車番号・駅名・行先で絞り込み" aria-label="絞り込み">
+      </div>
+      <div class="list-controls second">
+        <select id="listLine" aria-label="路線"><option value="">全路線</option></select>
+        <select id="listType" aria-label="種別"><option value="">全種別</option></select>
+        <select id="listDir" aria-label="方向"><option value="">上下</option><option value="down">下り</option><option value="up">上り</option></select>
+        <button id="listClear" type="button">条件クリア</button>
+      </div>
+      <div class="list-count" id="listCount"></div>
+      <div class="list-body" id="listBody"></div>
+    </div>
+  </div>
+
+  <!-- menu -->
+  <div class="overlay menu-ov" id="ovMenu" hidden>
+    <div class="menu-card" role="menu" aria-label="メニュー">
+      <button class="menu-item" id="mnuPass" type="button">通過駅も表示する</button>
+      <div class="menu-sep"></div>
+      <div class="menu-day">
+        <span>ダイヤ</span>
+        <div class="seg" id="menuDaySeg">
+          <button data-day="weekday" class="on" type="button">平日</button>
+          <button data-day="holiday" type="button">土・休日</button>
+        </div>
+      </div>
+      <div class="menu-sep"></div>
+      <button class="menu-item" id="mnuNum" type="button">列車番号を入力…</button>
+      <button class="menu-item" id="mnuList" type="button">列車一覧をひらく</button>
+      <button class="menu-item" id="mnuColor" type="button">種別の色分け</button>
+      <button class="menu-item" id="mnuInfo" type="button">データ情報</button>
+      <div class="menu-sep"></div>
+      <button class="menu-item danger" id="mnuReset" type="button">この列車の入力内容をリセット</button>
+    </div>
+  </div>
+
+  <!-- data info modal -->
+  <div class="overlay" id="ovInfo" hidden>
+    <div class="modal info-modal" role="dialog" aria-modal="true" aria-label="データ情報">
+      <div class="modal-head">
+        <span>データ情報</span>
+        <button class="x" data-close="ovInfo" type="button" aria-label="閉じる">✕</button>
+      </div>
+      <div class="info-body" id="infoBody"></div>
+    </div>
+  </div>
+
+  <!-- day chooser -->
+  <div class="overlay menu-ov" id="ovDay" hidden>
+    <div class="menu-card small" role="dialog" aria-label="ダイヤ切替">
+      <div class="menu-title">ダイヤ切替</div>
+      <div class="seg wide" id="daySegModal">
+        <button data-day="weekday" type="button">平日</button>
+        <button data-day="holiday" type="button">土・休日</button>
+      </div>
+      <div class="note" id="dayNote"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+</div>
+<script src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "名鉄 運転士用スタフ風タイムテーブル",
+  "short_name": "名鉄スタフ風",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#e7e8ea",
+  "theme_color": "#1b1c1e",
+  "lang": "ja",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

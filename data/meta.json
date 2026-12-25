@@ -1,0 +1,37 @@
+{
+ "revision": "2026年3月14日改正",
+ "source": "名古屋鉄道 公式 路線別時刻表（https://www.meitetsu.co.jp/train/timetable/）",
+ "counts": {
+  "stations": 295,
+  "pdfs": 60,
+  "weekday": {
+   "trains": 3302,
+   "subwayOnly": 62
+  },
+  "holiday": {
+   "trains": 3105,
+   "subwayOnly": 40
+  }
+ },
+ "lineNames": {
+  "NH": "名古屋本線",
+  "TK": "豊川線",
+  "GN": "西尾線・蒲郡線",
+  "MY": "三河線",
+  "MU": "三河線",
+  "TT": "豊田線・地下鉄鶴舞線",
+  "TA": "常滑線・空港線・河和線・知多新線",
+  "CH": "築港線",
+  "ST": "瀬戸線",
+  "TB": "津島線",
+  "BS": "尾西線",
+  "IY": "犬山線・各務原線",
+  "HM": "広見線",
+  "KM": "小牧線・地下鉄上飯田線",
+  "TH": "竹鼻線・羽島線"
+ },
+ "dayLabels": {
+  "weekday": "平日",
+  "holiday": "土・休日"
+ }
+}

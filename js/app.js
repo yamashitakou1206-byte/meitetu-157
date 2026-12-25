@@ -1,0 +1,847 @@
+/* =========================================================
+   名鉄 運転士用スタフ風タイムテーブル — app logic
+   Pure static JS. Data: data/stations.json, weekday.json, holiday.json,
+   *_subway.json, meta.json (parsed from official Meitetsu timetable PDFs)
+   ========================================================= */
+(() => {
+  'use strict';
+
+  const $ = (id) => document.getElementById(id);
+  const SKEY = 'meitetsuStaff.v1.settings';
+  const TKEY_PREFIX = 'meitetsuStaff.v1.train.';
+
+  const DAY_LABEL = { weekday: '平日', holiday: '土・休日' };
+  const LINE_SHORT = {
+    NH: '名古屋本線', TK: '豊川線', GN: '西尾線・蒲郡線', MY: '三河線', MU: '三河線',
+    TT: '豊田線・地下鉄鶴舞線', TA: '常滑線・空港線・河和線・知多新線', CH: '築港線',
+    ST: '瀬戸線', TB: '津島線', BS: '尾西線', IY: '犬山線・各務原線', HM: '広見線',
+    KM: '小牧線・地下鉄上飯田線', TH: '竹鼻線・羽島線',
+  };
+  const LINE_FILTER_LABEL = {
+    NH: '名古屋本線', TK: '豊川線', GN: '西尾線・蒲郡線', MY: '三河線（知立〜猿投）',
+    MU: '三河線（碧南〜知立）', TT: '豊田線・地下鉄鶴舞線', TA: '常滑線・空港線・河和線・知多新線',
+    CH: '築港線', ST: '瀬戸線', TB: '津島線', BS: '尾西線', IY: '犬山線・各務原線',
+    HM: '広見線', KM: '小牧線・地下鉄上飯田線', TH: '竹鼻線・羽島線',
+  };
+  const LINE_ORDER = ['NH', 'TK', 'GN', 'MY', 'MU', 'TT', 'TA', 'CH', 'ST', 'TB', 'BS', 'IY', 'HM', 'KM', 'TH'];
+  const TYPE_ORDER = ['普通', '準急', '急行', '快急', '特急', '快特', 'μＳ'];
+  // 運転士用の略称表示（参考写真に合わせた表示用の短縮。検索・一覧は正式名）
+  const SHORT_NAME = {
+    '東岡崎': '岡崎', '名鉄名古屋': '名古屋', '名鉄一宮': '一宮', '名鉄岐阜': '岐阜',
+    '名電山中': '山中', '名電長沢': '長沢', '名電赤坂': '赤坂', '小田渕': '小田',
+  };
+  const MARK_CYCLE = ['M', 'μ', 'S', ''];
+  const BADGE_CYCLE = ['簡', '指', '空', ''];
+
+  const shortName = (n) => SHORT_NAME[n] || n || '';
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const fmtMin = (m) => (m == null || m < 0) ? '' : `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`;
+
+  const S = {
+    meta: null,
+    stations: [],
+    days: {},          // day -> {list, byNo, types}
+    day: 'weekday',
+    train: null,
+    settings: { day: 'weekday', brightness: 100, showPass: false, colored: false, mark: 'M', last: {} },
+    edits: {},
+    running: false,
+    listDay: 'weekday',
+    listLimit: 120,
+  };
+
+  // ------------------------------------------------------------------ storage
+  function loadSettings() {
+    try {
+      const raw = localStorage.getItem(SKEY);
+      if (raw) {
+        const o = JSON.parse(raw);
+        S.settings = Object.assign(S.settings, o);
+        if (!S.settings.last || typeof S.settings.last !== 'object') S.settings.last = {};
+      }
+    } catch (e) { /* ignore */ }
+  }
+  function saveSettings() {
+    try { localStorage.setItem(SKEY, JSON.stringify(S.settings)); } catch (e) { /* ignore */ }
+  }
+  function trainKey(day, t) {
+    return `${day}:${t.no || 'sub'}:${t.o}:${t.d}:${t.f}:${t.l}`;
+  }
+  function loadEdits(key) {
+    try {
+      const raw = localStorage.getItem(TKEY_PREFIX + encodeURIComponent(key));
+      S.edits = raw ? JSON.parse(raw) : {};
+    } catch (e) { S.edits = {}; }
+  }
+  function saveEdits() {
+    if (!S.train) return;
+    try {
+      const key = trainKey(S.day, S.train);
+      if (Object.keys(S.edits).length === 0) localStorage.removeItem(TKEY_PREFIX + encodeURIComponent(key));
+      else localStorage.setItem(TKEY_PREFIX + encodeURIComponent(key), JSON.stringify(S.edits));
+    } catch (e) { /* ignore */ }
+  }
+
+  // ------------------------------------------------------------------ data
+  async function fetchJSON(path) {
+    const r = await fetch(path, { cache: 'force-cache' });
+    if (!r.ok) throw new Error(`${path}: ${r.status}`);
+    return r.json();
+  }
+
+  async function loadDay(day) {
+    if (S.days[day]) return S.days[day];
+    const [main, sub] = await Promise.all([
+      fetchJSON(`data/${day}.json`),
+      fetchJSON(`data/${day}_subway.json`).catch(() => ({ trains: [] })),
+    ]);
+    const list = [];
+    const byNo = new Map();
+    const types = new Set();
+    main.trains.forEach((t) => {
+      t._sub = false; t._idx = list.length; list.push(t);
+      if (!byNo.has(t.no)) byNo.set(t.no, []);
+      byNo.get(t.no).push(t);
+      if (t.t) types.add(t.t);
+    });
+    (sub.trains || []).forEach((t) => {
+      t._sub = true; t._idx = list.length; list.push(t);
+      if (t.t) types.add(t.t);
+    });
+    const d = { list, byNo, types: TYPE_ORDER.filter((x) => types.has(x)) };
+    S.days[day] = d;
+    return d;
+  }
+
+  function findDefaultTrain(dayData) {
+    return dayData.list.find((t) => t.no === '980' && t.l === 'NH' && t.o === '東岡崎')
+      || dayData.list.find((t) => t.no === '980')
+      || dayData.list[0];
+  }
+
+  // ------------------------------------------------------------------ train selection
+  function setTrain(day, idx, opts = {}) {
+    const d = S.days[day];
+    if (!d || !d.list[idx]) return;
+    S.day = day;
+    S.train = d.list[idx];
+    S.settings.day = day;
+    S.settings.last[day] = trainKey(day, S.train);
+    saveSettings();
+    loadEdits(trainKey(day, S.train));
+    closeAllOverlays();
+    renderAll();
+    if (!opts.silent) scrollGridTop();
+  }
+
+  function scrollGridTop() {
+    const w = $('gridWrap');
+    if (w) w.scrollTop = 0;
+  }
+
+  function dayLabel(day) { return DAY_LABEL[day] || day; }
+  function lineTitle(t) {
+    const lc = t.lc && t.lc.length ? t.lc : [t.l];
+    const names = lc.map((c) => LINE_SHORT[c] || c);
+    const uniq = names.filter((n, i) => names.indexOf(n) === i);
+    if (uniq.length === 1) return uniq[0];
+    return `${uniq[0]}→${uniq[uniq.length - 1]}`;
+  }
+
+  // ------------------------------------------------------------------ rendering
+  function renderAll() {
+    renderTitle();
+    renderHeader();
+    renderNoteBar();
+    renderGrid();
+    renderSide();
+    renderDaySegs();
+    updateRunningHighlight();
+  }
+
+  function renderNoteBar() {
+    const bar = $('noteBar');
+    const t = S.train;
+    if (!t) { bar.hidden = true; return; }
+    const parts = [];
+    if (t.tt && t.tt.length > 1) parts.push(`区間で種別が変わります: ${t.tt.join(' → ')}`);
+    for (const mk of (t.m || [])) {
+      if (mk === '一部') parts.push('一部特別車');
+      if (mk === 'μS' || mk === 'μＳ') parts.push('全車特別車（ミュースカイ）');
+    }
+    if (t.n) t.n.split('／').forEach((x) => { if (x) parts.push(x); });
+    if (t.star) parts.push('＊印: 運転日にご注意');
+    if (t._sub) parts.push('地下鉄線内のみ運転（名鉄列車番号なし）');
+    const uniq = parts.filter((p, i) => parts.indexOf(p) === i);
+    if (uniq.length) {
+      bar.hidden = false;
+      bar.textContent = `公式PDF注記: ${uniq.join(' ／ ')}`;
+    } else {
+      bar.hidden = true;
+    }
+  }
+
+  function renderTitle() {
+    $('titleLine').textContent = S.train ? lineTitle(S.train) : '名鉄時刻表';
+    $('titleDay').textContent = dayLabel(S.day);
+  }
+
+  function renderHeader() {
+    const t = S.train;
+    if (!t) return;
+    const type = t.t || '普通';
+    const typeEl = $('trainType');
+    typeEl.textContent = type;
+    typeEl.dataset.type = type;
+    typeEl.classList.toggle('small', type.length > 3);
+    typeEl.title = t.tt && t.tt.length > 1 ? `区間で種別が変わります: ${t.tt.join(' → ')}` : type;
+
+    $('origName').textContent = shortName(t.o);
+    $('origName').title = t.o;
+    $('destName').textContent = shortName(t.d);
+    $('destName').title = t.d;
+    $('trainNo').textContent = t.no || '—';
+
+    $('carNum').value = S.edits.cars != null ? S.edits.cars : '4';
+    $('setNo').value = S.edits.setNo != null ? S.edits.setNo : '0001';
+
+    const mark = S.edits.mark != null ? S.edits.mark : (S.settings.mark || 'M');
+    $('btnMark').textContent = mark || ' ';
+    $('btnMark').classList.toggle('empty', !mark);
+
+    const tsukoOn = S.edits.tsuko !== false;
+    $('tsukoBadge').classList.toggle('off', !tsukoOn);
+    $('tsukoBadge').setAttribute('aria-pressed', String(tsukoOn));
+    $('btnMark').classList.toggle('empty', !mark);
+
+    // optional type colouring
+    $('app').classList.toggle('colored', !!S.settings.colored);
+  }
+
+  function renderGrid() {
+    const t = S.train;
+    const table = $('ttGrid');
+    table.innerHTML = '';
+    if (!t) return;
+    const showPass = !!S.settings.showPass;
+    const st = t.st;
+    // last timed index for terminal handling
+    let lastTimed = -1;
+    st.forEach((s, i) => { if (s[1] >= 0 || s[2] >= 0) lastTimed = i; });
+
+    const rows = [];
+    st.forEach((s, i) => {
+      const a = s[1], d = s[2];
+      const isPass = a < 0 && d < 0;
+      if (isPass && !showPass) return;
+      rows.push({ i, a, d, isPass });
+    });
+
+    const colgroup = document.createElement('colgroup');
+    [25, 34, 9, 32].forEach((w) => {
+      const c = document.createElement('col');
+      c.style.width = w + '%';
+      colgroup.appendChild(c);
+    });
+    table.appendChild(colgroup);
+
+    const tbody = document.createElement('tbody');
+    rows.forEach((r) => {
+      const tr = document.createElement('tr');
+      tr.dataset.idx = String(r.i);
+      const name = S.stations[st[r.i][0]] || '';
+      if (!r.isPass) {
+        tr.classList.add('timrow');
+        if (r.i === rows[0].i) tr.classList.add('origrow');
+        if (r.i === lastTimed) tr.classList.add('destrow');
+      } else {
+        tr.classList.add('passrow');
+      }
+
+      const tdSt = document.createElement('td');
+      tdSt.className = 'st';
+      tdSt.textContent = shortName(name);
+      tdSt.title = name;
+
+      const tdA = document.createElement('td');
+      tdA.className = 'tm';
+      const tdSym = document.createElement('td');
+      tdSym.className = 'sym';
+      const tdD = document.createElement('td');
+      tdD.className = 'tm';
+
+      if (r.isPass) {
+        tdSym.textContent = 'レ';
+        tdSym.title = '通過';
+      } else {
+        if (r.a >= 0) {
+          tdA.textContent = fmtMin(r.a);
+        } else if (r.d >= 0 && r.i !== rows[0].i) {
+          tdA.textContent = '〃';
+          tdA.classList.add('ditto');
+          tdA.title = '公式PDFに着時刻の記載なし（発時刻のみ掲載）';
+        }
+        if (r.d >= 0) {
+          tdD.textContent = fmtMin(r.d);
+        }
+        if (r.a >= 0 && r.d >= 0 && (r.d - r.a) >= 2) {
+          tdSym.innerHTML = '<span class="wait">⊗</span>';
+          tdSym.title = `停車時間あり（${fmtMin(r.a)} → ${fmtMin(r.d)}）`;
+        }
+      }
+      tr.append(tdSt, tdA, tdSym, tdD);
+      tbody.appendChild(tr);
+    });
+
+    // fill empty ruled rows so that the table looks like a full sheet (as in the photo)
+    const MIN_ROWS = 12;
+    if (rows.length < MIN_ROWS) {
+      for (let k = rows.length; k < MIN_ROWS; k++) {
+        const tr = document.createElement('tr');
+        tr.className = 'filler';
+        for (let c = 0; c < 4; c++) {
+          const td = document.createElement('td');
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+    }
+    table.classList.toggle('fill', rows.length <= MIN_ROWS);
+    table.appendChild(tbody);
+  }
+
+  function renderSide() {
+    $('fRun').value = S.edits.run != null ? S.edits.run : '';
+    $('fCar').value = S.edits.carNo != null ? S.edits.carNo : '';
+    $('fCarBadge').textContent = S.edits.carBadge != null ? (S.edits.carBadge || '·') : '簡';
+    $('fSlow').value = S.edits.slow != null ? S.edits.slow : '';
+    $('fNote').value = S.edits.note != null ? S.edits.note : '';
+  }
+
+  function renderDaySegs() {
+    document.querySelectorAll('#listDaySeg button').forEach((b) => b.classList.toggle('on', b.dataset.day === S.listDay));
+    document.querySelectorAll('#menuDaySeg button').forEach((b) => b.classList.toggle('on', b.dataset.day === S.day));
+    document.querySelectorAll('#daySegModal button').forEach((b) => b.classList.toggle('on', b.dataset.day === S.day));
+    $('mnuPass').classList.toggle('on', !!S.settings.showPass);
+    $('mnuColor').classList.toggle('on', !!S.settings.colored);
+    const passEl = $('mnuPass');
+    passEl.textContent = S.settings.showPass ? '通過駅も表示中（停車駅のみに戻す）' : '通過駅も表示する';
+    $('dayNote').textContent = `現在表示中: ${dayLabel(S.day)}ダイヤ`;
+  }
+
+  // ------------------------------------------------------------------ clock & running state
+  function buildClock() {
+    const ticks = $('ticks');
+    const nums = $('nums');
+    const NS = 'http://www.w3.org/2000/svg';
+    let html = '';
+    for (let i = 0; i < 60; i++) {
+      const ang = (i * 6 - 90) * Math.PI / 180;
+      const major = i % 5 === 0;
+      const r1 = major ? 38.5 : 41.5;
+      const r2 = 45.5;
+      const x1 = 50 + r1 * Math.cos(ang), y1 = 50 + r1 * Math.sin(ang);
+      const x2 = 50 + r2 * Math.cos(ang), y2 = 50 + r2 * Math.sin(ang);
+      html += `<line x1="${x1.toFixed(2)}" y1="${y1.toFixed(2)}" x2="${x2.toFixed(2)}" y2="${y2.toFixed(2)}" stroke="#111" stroke-width="${major ? 1.6 : 0.8}"/>`;
+    }
+    ticks.innerHTML = html;
+    let nh = '';
+    for (let n = 1; n <= 12; n++) {
+      const ang = (n * 30 - 90) * Math.PI / 180;
+      const r = 32.5;
+      const x = 50 + r * Math.cos(ang), y = 50 + r * Math.sin(ang) + 2.6;
+      nh += `<text x="${x.toFixed(2)}" y="${y.toFixed(2)}" text-anchor="middle" font-size="9" font-weight="600" fill="#111" font-family="Helvetica, Arial, sans-serif">${n}</text>`;
+    }
+    nums.innerHTML = nh;
+  }
+
+  function tickClock() {
+    const now = new Date();
+    const h = now.getHours(), m = now.getMinutes(), s = now.getSeconds(), ms = now.getMilliseconds();
+    $('digi').textContent = `${pad2(h)} : ${pad2(m)} : ${pad2(s)}`;
+    const sec = s + ms / 1000;
+    const min = m + sec / 60;
+    const hr = (h % 12) + min / 60;
+    $('hHand').setAttribute('transform', `rotate(${(hr * 30).toFixed(2)} 50 50)`);
+    $('mHand').setAttribute('transform', `rotate(${(min * 6).toFixed(2)} 50 50)`);
+    $('sHand').setAttribute('transform', `rotate(${(sec * 6).toFixed(2)} 50 50)`);
+    if (S.running) updateRunningHighlight(now);
+  }
+
+  function nowMinutes(now) {
+    let mins = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+    if (!S.train) return mins;
+    const f = S.train.f != null ? S.train.f : 0;
+    if (f >= 20 * 60 && mins < 6 * 60) mins += 1440;   // 深夜帯の列車
+    return mins;
+  }
+
+  function updateRunningHighlight(now) {
+    const rows = document.querySelectorAll('#ttGrid tr[data-idx]');
+    rows.forEach((r) => r.classList.remove('now'));
+    const ns = $('nextStop');
+    if (!S.running || !S.train) { ns.hidden = true; return; }
+    const cur = nowMinutes(now || new Date());
+    const st = S.train.st;
+    let nextIdx = -1;
+    for (let i = 0; i < st.length; i++) {
+      const a = st[i][1], d = st[i][2];
+      const t = d >= 0 ? d : a;
+      if (t >= 0 && t >= cur) { nextIdx = i; break; }
+    }
+    if (nextIdx < 0) {
+      ns.hidden = false;
+      ns.textContent = '全停車駅を通過（運転終了）';
+      return;
+    }
+    const row = document.querySelector(`#ttGrid tr[data-idx="${nextIdx}"]`);
+    if (row) row.classList.add('now');
+    const name = shortName(S.stations[st[nextIdx][0]]);
+    const tt = st[nextIdx][2] >= 0 ? st[nextIdx][2] : st[nextIdx][1];
+    ns.hidden = false;
+    ns.textContent = `▲ 次の停車駅: ${name} ${fmtMin(tt)}`;
+  }
+
+  // ------------------------------------------------------------------ day switching
+  async function switchDay(day) {
+    if (!DAY_LABEL[day]) return;
+    if (day === S.day) { closeAllOverlays(); return; }
+    let d;
+    try { d = await loadDay(day); } catch (e) { toast('データの読み込みに失敗しました'); return; }
+    const no = S.train ? S.train.no : '';
+    if (!no) {
+      // 地下鉄線内のみの列車は番号がない: 同じ区間があれば切替、なければ案内のみ
+      const cands = (d.list || []).filter((x) => x._sub && x.o === S.train.o && x.d === S.train.d);
+      if (cands.length) { setTrain(day, cands[0]._idx); toast(`${dayLabel(day)}ダイヤの地下鉄線内列車を表示`); }
+      else { toast(`${dayLabel(day)}ダイヤに同じ列車はありません`); }
+      return;
+    }
+    const cands = d.byNo.get(no) || [];
+    if (cands.length) {
+      const pick = cands.find((x) => x.o === S.train.o && x.d === S.train.d) || cands[0];
+      setTrain(day, pick._idx);
+      toast(`${dayLabel(day)}ダイヤの ${no}列車 を表示しました`);
+    } else {
+      closeAllOverlays();
+      renderDaySegs();
+      toast(`${dayLabel(day)}ダイヤに ${no}列車 はありません（${dayLabel(S.day)}のみ）`);
+    }
+  }
+
+  // ------------------------------------------------------------------ train number modal
+  function normalizeQuery(q) {
+    return String(q || '').trim().toUpperCase().replace(/\s+/g, '').replace(/列車$/, '');
+  }
+
+  function openNumberModal(prefill) {
+    $('ovNumber').hidden = false;
+    const inp = $('numInput');
+    inp.value = prefill != null ? prefill : (S.train && S.train.no ? S.train.no : '');
+    $('numResult').innerHTML = '';
+    $('numDayHint').textContent = `対象ダイヤ: ${dayLabel(S.day)} （列車番号は数字＋英字あり / 例: 980, 840A, 641F）`;
+    renderNumberSuggest();
+    setTimeout(() => { inp.focus(); inp.select(); }, 30);
+  }
+
+  function renderNumberSuggest() {
+    const d = S.days[S.day];
+    const box = $('numSuggest');
+    box.innerHTML = '';
+    if (!d) return;
+    const q = normalizeQuery($('numInput').value);
+    const nums = [...d.byNo.keys()];
+    let list;
+    if (!q) {
+      list = nums.slice(0, 14);
+    } else {
+      list = nums.filter((n) => n.startsWith(q)).slice(0, 16);
+      if (list.length === 0) list = nums.filter((n) => n.includes(q)).slice(0, 16);
+    }
+    list.forEach((n) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      const cnt = d.byNo.get(n).length;
+      b.innerHTML = `${n}${cnt > 1 ? `<small>×${cnt}</small>` : ''}`;
+      b.addEventListener('click', () => { $('numInput').value = n; submitNumber(); });
+      box.appendChild(b);
+    });
+  }
+
+  async function submitNumber() {
+    const q = normalizeQuery($('numInput').value);
+    const res = $('numResult');
+    res.innerHTML = '';
+    if (!q) return;
+    const d = S.days[S.day];
+    const matches = d.byNo.get(q) || [];
+    if (matches.length === 1) {
+      setTrain(S.day, matches[0]._idx);
+      toast(`${matches[0].no}列車（${shortName(matches[0].o)} → ${shortName(matches[0].d)}）`);
+      return;
+    }
+    if (matches.length > 1) {
+      res.appendChild(msgEl(`「${q}」は${dayLabel(S.day)}に${matches.length}本あります。表示する列車を選んでください。`));
+      matches.forEach((t) => res.appendChild(resultItem(t, S.day)));
+      return;
+    }
+    // not found on this day: check the other day
+    const other = S.day === 'weekday' ? 'holiday' : 'weekday';
+    let od = null;
+    try { od = await loadDay(other); } catch (e) { /* ignore */ }
+    const om = od ? (od.byNo.get(q) || []) : [];
+    if (om.length) {
+      const msg = msgEl(`「${q}」は${dayLabel(S.day)}ダイヤにはありません。${dayLabel(other)}ダイヤには${om.length}本あります。`);
+      const btns = document.createElement('div');
+      btns.className = 'btnrow';
+      const b1 = document.createElement('button');
+      b1.type = 'button'; b1.className = 'pill primary';
+      b1.textContent = `${dayLabel(other)}ダイヤで表示`;
+      b1.addEventListener('click', async () => {
+        await loadDay(other);
+        setTrain(other, om[0]._idx);
+        toast(`${dayLabel(other)}ダイヤの ${q}列車 を表示しました`);
+      });
+      btns.appendChild(b1);
+      if (om.length > 1) {
+        om.forEach((t) => res.appendChild(resultItem(t, other, true)));
+      }
+      msg.appendChild(btns);
+      res.prepend(msg);
+      return;
+    }
+    res.appendChild(msgEl(`「${q}」は平日・土・休日のいずれにも見つかりませんでした。<br>列車番号は公式PDFの表記どおりに入力してください（例: 980, 840A, 641F）。<br>列車一覧から路線・駅で探すこともできます。`));
+  }
+
+  function msgEl(html) {
+    const div = document.createElement('div');
+    div.className = 'num-msg';
+    div.innerHTML = html;
+    return div;
+  }
+
+  function resultItem(t, day, fromOther) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'res-item';
+    const type = t.t || '普通';
+    b.innerHTML = `<span class="no">${t.no || '—'}</span>
+      <span class="ty" data-type="${esc(type)}">${esc(type)}</span>
+      <span class="route">${esc(t.o)} → ${esc(t.d)} <span class="line">${esc(lineTitle(t))}${t._sub ? '（地下鉄線内）' : ''}${fromOther ? '・' + dayLabel(day) : ''}</span></span>
+      <span class="tm">${fmtMin(t.f)}</span>`;
+    b.addEventListener('click', () => setTrain(day, t._idx));
+    return b;
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  // ------------------------------------------------------------------ train list drawer
+  function openList() {
+    S.listDay = S.day;
+    S.listLimit = 120;
+    $('ovList').hidden = false;
+    ensureListDay(S.listDay).then(() => {
+      buildListFilters();
+      renderList();
+    });
+  }
+
+  async function ensureListDay(day) {
+    if (!S.days[day]) {
+      $('listBody').innerHTML = '<div class="num-msg">読み込み中…</div>';
+      try { await loadDay(day); } catch (e) { $('listBody').innerHTML = '<div class="num-msg">読み込みに失敗しました</div>'; }
+    }
+  }
+
+  function buildListFilters() {
+    const lineSel = $('listLine');
+    if (lineSel.options.length <= 1) {
+      LINE_ORDER.forEach((code) => {
+        const o = document.createElement('option');
+        o.value = code;
+        o.textContent = LINE_FILTER_LABEL[code] || LINE_SHORT[code] || code;
+        lineSel.appendChild(o);
+      });
+    }
+    const typeSel = $('listType');
+    if (typeSel.options.length <= 1) {
+      TYPE_ORDER.forEach((ty) => {
+        const o = document.createElement('option');
+        o.value = ty; o.textContent = ty;
+        typeSel.appendChild(o);
+      });
+    }
+  }
+
+  function filteredList() {
+    const d = S.days[S.listDay];
+    if (!d) return [];
+    const q = normalizeQuery($('listSearch').value);
+    const line = $('listLine').value;
+    const type = $('listType').value;
+    const dir = $('listDir').value;
+    return d.list.filter((t) => {
+      if (line && !((t.lc && t.lc.includes(line)) || t.l === line)) return false;
+      if (type && t.t !== type) return false;
+      if (dir && t.dir !== dir) return false;
+      if (q) {
+        const hay = [];
+        if (t.no) hay.push(t.no.toUpperCase());
+        hay.push(t.o, t.d, shortName(t.o), shortName(t.d), t.t || '');
+        if (t.n) hay.push(t.n);
+        for (const s of t.st) hay.push(S.stations[s[0]] || '');
+        const ok = hay.some((h) => h && (h.includes(q) || h.toUpperCase().includes(q)));
+        if (!ok) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderList() {
+    const arr = filteredList();
+    const body = $('listBody');
+    body.innerHTML = '';
+    $('listCount').textContent = `${dayLabel(S.listDay)}: ${arr.length}本（全${S.days[S.listDay] ? S.days[S.listDay].list.length : 0}本）`;
+    if (!arr.length) {
+      body.innerHTML = '<div class="num-msg">条件に合う列車がありません。</div>';
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    const show = Math.min(arr.length, S.listLimit);
+    for (let i = 0; i < show; i++) {
+      const t = arr[i];
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'trow';
+      const type = t.t || '普通';
+      b.innerHTML = `<span class="no">${t.no || '地下鉄'}</span>
+        <span class="ty" data-type="${esc(type)}">${esc(type)}</span>
+        <span class="route">${esc(t.o)} → ${esc(t.d)}<small>${esc(lineTitle(t))}${t._sub ? '・地下鉄線内' : ''}${t.star ? '・＊運転日注意' : ''}${t.n ? '・' + esc(t.n) : ''}</small></span>
+        <span class="tm">${fmtMin(t.f)}発</span>`;
+      b.addEventListener('click', () => setTrain(S.listDay, t._idx));
+      frag.appendChild(b);
+    }
+    body.appendChild(frag);
+    if (arr.length > show) {
+      const more = document.createElement('button');
+      more.type = 'button';
+      more.className = 'more-btn';
+      more.textContent = `さらに表示（残り ${arr.length - show} 本）`;
+      more.addEventListener('click', () => { S.listLimit += 200; renderList(); });
+      body.appendChild(more);
+    }
+  }
+
+  // ------------------------------------------------------------------ info modal
+  function openInfo() {
+    const m = S.meta || {};
+    const c = m.counts || {};
+    const wd = c.weekday || {}, hd = c.holiday || {};
+    const html = `
+      <div class="kv">
+        <span>ダイヤ改正日</span><span>${esc(m.revision || '2026年3月14日改正')}</span>
+        <span>出典</span><span>名古屋鉄道「路線別時刻表」公式PDF（2026.3.14改正・全${c.pdfs || 60}PDF）</span>
+        <span>URL</span><span><a href="https://www.meitetsu.co.jp/train/timetable/" target="_blank" rel="noopener">https://www.meitetsu.co.jp/train/timetable/</a></span>
+        <span>収録列車</span><span>平日 ${wd.trains != null ? wd.trains : '-'}本（ほか地下鉄線内のみ ${wd.subwayOnly != null ? wd.subwayOnly : 0}本）／ 土・休日 ${hd.trains != null ? hd.trains : '-'}本（ほか ${hd.subwayOnly != null ? hd.subwayOnly : 0}本）</span>
+        <span>駅数</span><span>${c.stations || '-'}駅</span>
+      </div>
+      <h4>データの注意点</h4>
+      <ul>
+        <li>公式PDFは<b>秒を切り捨てて</b>掲載しているため、このアプリでも秒は表示しません（HH:MM表示）。</li>
+        <li>公式PDFで着・発が分かれる駅のみ着時刻を掲載しています。着欄の「〃」は<b>発時刻のみ掲載</b>（着時刻の個別記載なし）の駅です。始発駅の着欄は空欄、終着駅の発欄は空欄です。</li>
+        <li>通過駅は「レ」、着と発の差が2分以上ある駅は「⊗」で表示します（⋮メニューで「通過駅も表示」に切替可）。</li>
+        <li>複数路線にまたがる直通列車は、公式PDFの同一列車番号・同一時刻の区間を連結して1本の列車として表示しています（区間で種別が変わる列車は種別バーのツールチップに表示）。</li>
+        <li>同じ列車番号が別路線に複数ある場合（例: 平日「980」は名古屋本線・三河線・尾西線に各1本）は、列車番号入力後に選択肢を表示します。</li>
+        <li>知多新線の「富貴→内海」区間の単独列車は公式PDFに種別欄がないため<b>普通</b>として扱っています。</li>
+        <li>地下鉄線内（上小田井〜赤池、上飯田〜平安通）のみ運転する列車は列車番号の記載がないため、列車一覧に「地下鉄」として掲載しています。</li>
+        <li>築港線の列車番号の「＊」は運転日の注意印です（番号からは除いて検索できます）。</li>
+        <li>両数・設定番号・走行地点・先頭車号・徐行・個人通告はこの端末のブラウザ（localStorage）に列車ごとに保存されます。公式データには含まれていません。</li>
+      </ul>`;
+    $('infoBody').innerHTML = html;
+    $('ovInfo').hidden = false;
+  }
+
+  // ------------------------------------------------------------------ toast
+  let toastTimer = null;
+  function toast(msg) {
+    const el = $('toast');
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 2600);
+  }
+
+  // ------------------------------------------------------------------ overlays
+  function closeAllOverlays() {
+    ['ovNumber', 'ovList', 'ovMenu', 'ovInfo', 'ovDay'].forEach((id) => { const el = $(id); if (el) el.hidden = true; });
+  }
+  function anyOverlayOpen() {
+    return ['ovNumber', 'ovList', 'ovMenu', 'ovInfo', 'ovDay'].some((id) => !$(id).hidden);
+  }
+
+  // ------------------------------------------------------------------ events
+  function bindEvents() {
+    // top bar
+    $('btnList').addEventListener('click', openList);
+    $('btnDayTitle').addEventListener('click', () => { $('ovDay').hidden = false; renderDaySegs(); });
+    $('btnDim').addEventListener('click', () => setBrightness(S.settings.brightness - 5));
+    $('btnBright').addEventListener('click', () => setBrightness(S.settings.brightness + 5));
+    $('btnMenu').addEventListener('click', () => { $('ovMenu').hidden = false; renderDaySegs(); });
+
+    // header edits
+    $('btnMark').addEventListener('click', () => {
+      const cur = S.edits.mark != null ? S.edits.mark : (S.settings.mark || 'M');
+      const i = MARK_CYCLE.indexOf(cur);
+      const next = MARK_CYCLE[(i + 1) % MARK_CYCLE.length];
+      S.edits.mark = next; S.settings.mark = next; saveEdits(); saveSettings(); renderHeader();
+    });
+    $('carNum').addEventListener('input', (e) => {
+      e.target.value = e.target.value.replace(/[^0-9]/g, '').slice(0, 2);
+      S.edits.cars = e.target.value; saveEdits();
+    });
+    $('carNum').addEventListener('blur', () => { if (!S.edits.cars) { $('carNum').value = '4'; S.edits.cars = '4'; saveEdits(); } });
+    $('tsukoBadge').addEventListener('click', () => {
+      S.edits.tsuko = !(S.edits.tsuko !== false);
+      saveEdits(); renderHeader();
+    });
+    $('setNo').addEventListener('input', (e) => { S.edits.setNo = e.target.value; saveEdits(); });
+    $('btnTrainNo').addEventListener('click', () => openNumberModal());
+
+    // side panel edits
+    const bid = (id, key) => $(id).addEventListener('input', (e) => { S.edits[key] = e.target.value; saveEdits(); });
+    bid('fRun', 'run'); bid('fCar', 'carNo'); bid('fSlow', 'slow'); bid('fNote', 'note');
+    $('fCarBadge').addEventListener('click', () => {
+      const cur = S.edits.carBadge != null ? S.edits.carBadge : '簡';
+      const i = BADGE_CYCLE.indexOf(cur);
+      S.edits.carBadge = BADGE_CYCLE[(i + 1) % BADGE_CYCLE.length];
+      saveEdits(); renderSide();
+    });
+
+    // 乗務開始
+    $('btnStart').addEventListener('click', () => {
+      S.running = !S.running;
+      $('btnStart').classList.toggle('active', S.running);
+      $('btnStart').setAttribute('aria-pressed', String(S.running));
+      $('btnStart').textContent = S.running ? '乗務中（タップで終了）' : '乗務開始';
+      if (S.running) { updateRunningHighlight(new Date()); toast('乗務開始: 現在時刻から次の停車駅を表示します'); }
+      else { $('nextStop').hidden = true; updateRunningHighlight(new Date()); }
+    });
+
+    // number modal
+    $('numInput').addEventListener('input', renderNumberSuggest);
+    $('numInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); submitNumber(); } });
+    $('numGo').addEventListener('click', submitNumber);
+
+    // list drawer
+    $('listSearch').addEventListener('input', () => { S.listLimit = 120; renderList(); });
+    $('listLine').addEventListener('change', () => { S.listLimit = 120; renderList(); });
+    $('listType').addEventListener('change', () => { S.listLimit = 120; renderList(); });
+    $('listDir').addEventListener('change', () => { S.listLimit = 120; renderList(); });
+    $('listClear').addEventListener('click', () => {
+      $('listSearch').value = ''; $('listLine').value = ''; $('listType').value = ''; $('listDir').value = '';
+      S.listLimit = 120; renderList();
+    });
+    $('listDaySeg').addEventListener('click', async (e) => {
+      const b = e.target.closest('button[data-day]');
+      if (!b) return;
+      S.listDay = b.dataset.day;
+      S.listLimit = 120;
+      renderDaySegs();
+      await ensureListDay(S.listDay);
+      renderList();
+    });
+
+    // menu
+    $('mnuPass').addEventListener('click', () => {
+      S.settings.showPass = !S.settings.showPass; saveSettings(); $('ovMenu').hidden = true;
+      renderAll(); toast(S.settings.showPass ? '通過駅も表示します' : '停車駅のみ表示します');
+    });
+    $('menuDaySeg').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-day]'); if (!b) return;
+      $('ovMenu').hidden = true; switchDay(b.dataset.day);
+    });
+    $('mnuNum').addEventListener('click', () => { $('ovMenu').hidden = true; openNumberModal(); });
+    $('mnuList').addEventListener('click', () => { $('ovMenu').hidden = true; openList(); });
+    $('mnuColor').addEventListener('click', () => {
+      S.settings.colored = !S.settings.colored; saveSettings(); $('ovMenu').hidden = true;
+      renderAll(); toast(S.settings.colored ? '種別を色分け表示します' : '種別の色分けを解除しました');
+    });
+    $('mnuInfo').addEventListener('click', () => { $('ovMenu').hidden = true; openInfo(); });
+    $('mnuReset').addEventListener('click', () => {
+      $('ovMenu').hidden = true;
+      if (!S.train) return;
+      try { localStorage.removeItem(TKEY_PREFIX + encodeURIComponent(trainKey(S.day, S.train))); } catch (e) { /* ignore */ }
+      S.edits = {};
+      renderAll();
+      toast('この列車の入力内容をリセットしました');
+    });
+
+    // day chooser modal
+    $('daySegModal').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-day]'); if (!b) return;
+      switchDay(b.dataset.day);
+    });
+
+    // generic close buttons & background click
+    document.querySelectorAll('[data-close]').forEach((b) => {
+      b.addEventListener('click', () => { $(b.dataset.close).hidden = true; });
+    });
+    ['ovNumber', 'ovInfo', 'ovDay', 'ovMenu'].forEach((id) => {
+      $(id).addEventListener('click', (e) => { if (e.target === $(id)) $(id).hidden = true; });
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && anyOverlayOpen()) closeAllOverlays();
+    });
+  }
+
+  function setBrightness(b) {
+    b = Math.max(55, Math.min(135, Math.round(b / 5) * 5));
+    S.settings.brightness = b;
+    $('app').style.setProperty('--bright', (b / 100).toFixed(2));
+    saveSettings();
+    toast(`明るさ ${b}%`);
+  }
+
+  // ------------------------------------------------------------------ boot
+  async function init() {
+    loadSettings();
+    buildClock();
+    bindEvents();
+    $('app').style.setProperty('--bright', ((S.settings.brightness || 100) / 100).toFixed(2));
+
+    try {
+      const [stations, meta] = await Promise.all([
+        fetchJSON('data/stations.json'),
+        fetchJSON('data/meta.json').catch(() => null),
+      ]);
+      S.stations = stations;
+      S.meta = meta;
+    } catch (e) {
+      $('ttGrid').innerHTML = '<tbody><tr><td colspan="4">データの読み込みに失敗しました。ローカルHTTPサーバー経由で開いてください。</td></tr></tbody>';
+      return;
+    }
+
+    let day = S.settings.day || 'weekday';
+    if (!DAY_LABEL[day]) day = 'weekday';
+    let d;
+    try { d = await loadDay(day); } catch (e) { day = 'weekday'; d = await loadDay(day); }
+
+    // restore last train for this day, else default (平日 980 名古屋本線 = 参考写真の列車)
+    let idx = -1;
+    const lastKey = S.settings.last[day];
+    if (lastKey) {
+      idx = d.list.findIndex((t) => trainKey(day, t) === lastKey);
+    }
+    if (idx < 0) {
+      const def = findDefaultTrain(d);
+      idx = def ? def._idx : 0;
+    }
+    setTrain(day, idx, { silent: true });
+    tickClock();
+    setInterval(tickClock, 250);
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
