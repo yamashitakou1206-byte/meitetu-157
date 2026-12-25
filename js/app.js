@@ -169,7 +169,8 @@
     days: {},          // day -> {list, byNo, types}
     day: 'weekday',
     train: null,
-    settings: { day: 'weekday', brightness: 100, showPass: false, colored: true, colorV: 2, mark: 'M', showSec: true, last: {} },
+    settings: { day: 'weekday', brightness: 100, showPass: false, showLoopPass: true, colored: true, colorV: 2, mark: 'M', showSec: true, last: {} },
+    overtakes: null,   // data/overtakes.json（待避駅 loopStations・実際の追い越し overtakes）
     edits: {},
     running: false,
     listDay: 'weekday',
@@ -178,6 +179,7 @@
     alert: null,       // { stop, mode: 'auto' | 'test' | 'sim' }
     dist: null,        // distances.json（全15路線の駅間営業キロ・路線最高速度）
     timeline: null,    // 現在列車の秒単位タイムライン（推定）
+    // v7: 待避駅（通過待ち）の通過時刻表示: data/overtakes.json の loopStations / overtakes を使用
     sim: { active: false, sec: 0, playing: false, rate: 1, lastTs: 0 },   // テスト用シミュレート時計
     simConfirmed: {},  // シミュレート中の停車確認済み（本番の停車確認とは分離）
   };
@@ -643,6 +645,31 @@
     fitTextWidth($('destName'), 11);
   }
 
+  // ------------------------------------------------------------------ v7: 待避駅（通過待ち）の通過時刻
+  // data/overtakes.json の loopStations（待避設備のある駅）を通過するとき、
+  // 参考写真（実機タブレット 872F の聚楽・西口の行）のように小さい駅名＋発欄に通過時刻だけを表示する。
+  function loopStationSet() {
+    const arr = (S.overtakes && S.overtakes.loopStations) || [];
+    return new Set(arr);
+  }
+  // 通過時刻は v6 と同じ 15 秒刻み（:00/:15/:30/:45）に切り捨て。HH:MM は連続推定値の分と一致する。
+  function passTick(sec) {
+    return sec == null ? null : Math.floor(sec / 15) * 15;
+  }
+  // その列車・その駅での実際の待避（同じ方向の待車がいた場合）の記録
+  function loopOvertakeOf(day, t, name) {
+    if (!t || !S.overtakes || !S.overtakes.overtakes) return null;
+    const d = S.overtakes.overtakes[day];
+    if (!d) return null;
+    const k = `${t.no || 'sub'}:${t.o}:${t.d}:${t.f}:${t.l}`;
+    const list = d[k];
+    if (!list) return null;
+    for (const x of list) {
+      if (x && x[0] === name) return { no: x[1], type: x[2], passSec: x[3] };
+    }
+    return null;
+  }
+
   // 時刻セル: HH:MM（+ 秒表示ONなら小さく :SS）
   function setTimeCell(td, sec, showSec) {
     td.textContent = '';
@@ -663,6 +690,8 @@
     table.innerHTML = '';
     if (!t) return;
     const showPass = !!S.settings.showPass;
+    const showLoopPass = S.settings.showLoopPass !== false;
+    const loopSet = loopStationSet();
     const showSec = S.settings.showSec !== false;
     ensureTimeline();
     const st = t.st;
@@ -679,8 +708,12 @@
     st.forEach((s, i) => {
       const a = s[1], d = s[2];
       const isPass = a < 0 && d < 0;
-      if (isPass && !showPass) return;
-      rows.push({ i, a, d, isPass });
+      if (!isPass) { rows.push({ i, a, d, isPass: false, isLoop: false }); return; }
+      // v7: 待避設備のある駅（待避駅）を通過する行は、通過時刻つきで表示（既定ON）
+      const isLoop = loopSet.has(S.stations[s[0]] || '');
+      if (isLoop && showLoopPass) { rows.push({ i, a, d, isPass: true, isLoop: true }); return; }
+      // それ以外の通過駅（または待避通過時刻をOFFにしたとき）は従来どおり「通過駅も表示する」で「レ」表示
+      if (showPass) rows.push({ i, a, d, isPass: true, isLoop: false });
     });
 
     const colgroup = document.createElement('colgroup');
@@ -702,6 +735,8 @@
         tr.title = 'タップで停車駅を選択（進段）';
         if (r.i === firstTimed) tr.classList.add('origrow');
         if (r.i === lastTimed) tr.classList.add('destrow');
+      } else if (r.isLoop) {
+        tr.classList.add('passrow', 'hikae');
       } else {
         tr.classList.add('passrow');
       }
@@ -718,7 +753,22 @@
       const tdD = document.createElement('td');
       tdD.className = 'tm';
 
-      if (r.isPass) {
+      if (r.isPass && r.isLoop) {
+        // v7: 待避駅の通過時刻（参考写真 IMG_1828: 聚楽 08:31 / 西口 08:59 の行）
+        // 着欄・記号欄は空欄、発欄に通過時刻（15秒刻み）だけを表示。停車駅ではないので停車確認の対象外。
+        const tl = tlEntry(r.i);
+        const raw = tl && tl.passSec != null ? tl.passSec : null;
+        const ps = raw != null ? passTick(raw) : null;
+        const ov = loopOvertakeOf(S.day, t, name);
+        if (ps != null) {
+          setTimeCell(tdD, ps, showSec);
+          tdD.title = `${fmtHMS(ps)}（通過・距離・速度計算による推定値）`;
+        }
+        tr.title = ov
+          ? `${name}（待避駅・通過推定・${ov.no || ''}列車の待避あり）`
+          : `${name}（待避駅・通過推定）`;
+        tr.setAttribute('aria-label', `${name} 通過 ${ps != null ? fmtHMFromSec(ps) : ''}`);
+      } else if (r.isPass) {
         tdSym.textContent = 'レ';
         tdSym.title = '通過';
       } else {
@@ -839,6 +889,7 @@
     document.querySelectorAll('#menuDaySeg button').forEach((b) => b.classList.toggle('on', b.dataset.day === S.day));
     document.querySelectorAll('#daySegModal button').forEach((b) => b.classList.toggle('on', b.dataset.day === S.day));
     $('mnuPass').classList.toggle('on', !!S.settings.showPass);
+    $('mnuLoopPass').classList.toggle('on', S.settings.showLoopPass !== false);
     $('mnuColor').classList.toggle('on', !!S.settings.colored);
     $('mnuSec').classList.toggle('on', S.settings.showSec !== false);
     const passEl = $('mnuPass');
@@ -1492,6 +1543,7 @@
         <li>⋮メニュー「走行シミュレート（テスト）」で、発車10秒前や途中駅到着70秒前などに飛ばして、走行地点の自動移動・停車確認画面・秒表示をテストできます。</li>
         <li>公式PDFで着・発の両方の記載がある駅はその時刻を表示し、着時刻がない中間駅は省略せず、<b>発車時刻と同じ分（HH:MM）</b>を着欄に表示しています（秒は推定）。公式PDFで発時刻がない中間駅も同様に着時刻と同じ分を発欄に表示します。始発駅の着欄は空欄、終着駅の発欄は空欄です。</li>
         <li>通過駅は「レ」、着と発の差が2分以上ある駅は「⊗」で表示します（⋮メニューで「通過駅も表示」に切替可）。</li>
+        <li>通過駅のうち<b>待避設備のある駅（待避駅）</b>を通過するときは、停車駅の間に小さい駅名で<b>通過時刻</b>だけを表示します（着欄・記号欄は空欄、発欄に15秒刻みの推定通過時刻）。対象は ${(S.overtakes && S.overtakes.loopStations) ? S.overtakes.loopStations.length : 22} 駅: ${(S.overtakes && S.overtakes.loopStations) ? S.overtakes.loopStations.join('・') : ''}（日本語版Wikipedia各駅記事の待避線・待避型ホームによる。2026-03-14改正時点）。⋮メニュー「待避通過時刻を表示」でON/OFF切替（既定ON）。通過時刻は距離・速度計算による推定値を15秒刻みに切り捨てた参考値で、公式時刻ではありません。同じ方向の列車が実際に待避している場合は行のツールチップに「◯◯列車の待避あり」と表示します（注: 2026-03-14平日の872F（新鵜沼→空港）は参考写真と同じく聚楽園 08:31・西ノ口 08:59 通過として表示されますが、現行ダイヤではこの時刻に同方向の待車はいません）。</li>
         <li>複数路線にまたがる直通列車は、公式PDFの同一列車番号・同一時刻の区間を連結して1本の列車として表示しています（区間で種別が変わる列車は種別バーのツールチップに表示）。</li>
         <li>同じ列車番号が別路線に複数ある場合（例: 平日「980」は名古屋本線・三河線・尾西線に各1本）は、列車番号入力後に選択肢を表示します。</li>
         <li>知多新線の「富貴→内海」区間の単独列車は公式PDFに種別欄がないため<b>普通</b>として扱っています。</li>
@@ -1638,6 +1690,12 @@
       S.settings.showPass = !S.settings.showPass; saveSettings(); $('ovMenu').hidden = true;
       renderAll(); toast(S.settings.showPass ? '通過駅も表示します' : '停車駅のみ表示します');
     });
+    $('mnuLoopPass').addEventListener('click', () => {
+      S.settings.showLoopPass = !(S.settings.showLoopPass !== false);
+      saveSettings(); $('ovMenu').hidden = true;
+      renderAll();
+      toast(S.settings.showLoopPass !== false ? '待避駅の通過時刻を表示します' : '待避駅の通過時刻を表示しません');
+    });
     $('menuDaySeg').addEventListener('click', (e) => {
       const b = e.target.closest('button[data-day]'); if (!b) return;
       $('ovMenu').hidden = true; switchDay(b.dataset.day);
@@ -1734,14 +1792,16 @@
     $('app').style.setProperty('--bright', ((S.settings.brightness || 100) / 100).toFixed(2));
 
     try {
-      const [stations, meta, dist] = await Promise.all([
+      const [stations, meta, dist, overtakes] = await Promise.all([
         fetchJSON('data/stations.json'),
         fetchJSON('data/meta.json').catch(() => null),
         fetchJSON('data/distances.json').catch(() => null),
+        fetchJSON('data/overtakes.json').catch(() => null),
       ]);
       S.stations = stations;
       S.meta = meta;
       S.dist = dist;
+      S.overtakes = overtakes;
     } catch (e) {
       $('ttGrid').innerHTML = '<tbody><tr><td colspan="4">データの読み込みに失敗しました。ローカルHTTPサーバー経由で開いてください。</td></tr></tbody>';
       return;

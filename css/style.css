@@ -235,6 +235,15 @@ button { cursor: pointer; }
 .grid td.tm.empty { color: transparent; }
 .grid tr.passrow td { color: #85888c; }
 .grid tr.passrow td.tm { color: #85888c; font-weight: 500; }
+/* v7: 待避駅（通過待ち）の通過時刻行 — 参考写真 IMG_1828 の「聚楽 08:31」「西口 08:59」の行。
+   駅名は小さめ・薄め、着欄と記号欄は空欄、発欄の時刻は通常の時刻と同じ濃さ・大きさで表示する。 */
+.grid tr.passrow.hikae td { color: var(--ink); }
+.grid tr.passrow.hikae td.st {
+  font-size: clamp(8.5px, 1.25vh, 12px); font-weight: 400; color: #6b6f74;
+  padding-left: 5px;
+}
+.grid tr.passrow.hikae td.tm { color: var(--ink); font-weight: 500; }
+.grid tr.passrow.hikae td.tm .sec { color: #3c3c3c; }
 .grid tr.timrow { cursor: pointer; -webkit-user-select: none; user-select: none; }
 .grid tr.timrow:active td { background: #dfe3e8; }
 .grid tr.now td { background: #fff5bf !important; }
@@ -515,6 +524,7 @@ button { cursor: pointer; }
   .grid td { height: clamp(26px, 5.2vw, 40px); }
   .grid td.st { font-size: clamp(12px, 3.4vw, 18px); }
   .grid td.tm { font-size: clamp(13px, 3.8vw, 22px); }
+  .grid tr.passrow.hikae td.st { font-size: clamp(10px, 2.6vw, 14px); }
   .car-block { flex: 0 0 42%; }
   .f-area.grow { min-height: 76px; }
   .clock { width: 92px; }
