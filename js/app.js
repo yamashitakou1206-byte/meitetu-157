@@ -53,6 +53,59 @@
   const shortName = (n) => SHORT_NAME[n] || n || '';
   const pad2 = (n) => String(n).padStart(2, '0');
   const fmtMin = (m) => (m == null || m < 0) ? '' : `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`;
+  // 秒単位（深夜は 24:xx:xx のように 24 時超えで表示）
+  const fmtHMS = (sec) => {
+    if (sec == null || sec < 0) return '';
+    const s = Math.round(sec);
+    return `${pad2(Math.floor(s / 3600))}:${pad2(Math.floor(s / 60) % 60)}:${pad2(s % 60)}`;
+  };
+  const fmtHMFromSec = (sec) => {
+    if (sec == null || sec < 0) return '';
+    const s = Math.round(sec);
+    return `${pad2(Math.floor(s / 3600))}:${pad2(Math.floor(s / 60) % 60)}`;
+  };
+
+  // ------------------------------------------------------------------ v5: physics model
+  // 距離・速度計算による秒単位時刻推定（推定値）。
+  // 走行曲線: 加速 2.8 km/h/s (0.78 m/s²) → 巡航 → 減速 3.8 km/h/s (1.06 m/s²) の台形/三角速度曲線。
+  // vmax = min(路線最高速度, 種別上限)。駅間営業キロは data/distances.json。
+  const ACC_MS2 = 2.8 / 3.6;
+  const DEC_MS2 = 3.8 / 3.6;
+  const TYPE_CAP = { '普通': 95, '準急': 100, '急行': 110, '快急': 110, '特急': 120, '快特': 120, 'μＳ': 120 };
+  const TYPE_DWELL = { '普通': 12, '準急': 14, '急行': 18, '快急': 20, '特急': 25, '快特': 25, 'μＳ': 25 };
+  const W_RUN = 1.0, W_DWELL = 5.0, DWELL_MIN = 4.0, GS_ITERS = 600, REPAIR_SWEEPS = 6;
+
+  // 停車→停車の最小走行時分（秒）
+  function runTimeSec(distKm, vKmh) {
+    const m = distKm * 1000;
+    if (!(m > 0) || !(vKmh > 0)) return 0;
+    const v = vKmh / 3.6;
+    const da = v * v / (2 * ACC_MS2);
+    const db = v * v / (2 * DEC_MS2);
+    if (da + db <= m) return v / ACC_MS2 + v / DEC_MS2 + (m - da - db) / v;
+    const vp = Math.sqrt(2 * m * ACC_MS2 * DEC_MS2 / (ACC_MS2 + DEC_MS2));
+    return vp / ACC_MS2 + vp / DEC_MS2;
+  }
+  // 区間の出発駅から xKm 進んだ地点の走行曲線上の相対時刻（秒）
+  function runCurveTimeAt(xKm, totalKm, vKmh) {
+    const L = totalKm * 1000, x = xKm * 1000;
+    if (!(L > 0) || !(vKmh > 0)) return 0;
+    if (x <= 0) return 0;
+    const total = runTimeSec(totalKm, vKmh);
+    if (x >= L) return total;
+    const v = vKmh / 3.6;
+    const da = v * v / (2 * ACC_MS2);
+    const db = v * v / (2 * DEC_MS2);
+    if (da + db <= L) {
+      if (x <= da) return Math.sqrt(2 * x / ACC_MS2);
+      if (x <= L - db) return v / ACC_MS2 + (x - da) / v;
+      return total - Math.sqrt(2 * (L - x) / DEC_MS2);
+    }
+    const vp = Math.sqrt(2 * L * ACC_MS2 * DEC_MS2 / (ACC_MS2 + DEC_MS2));
+    const dpa = vp * vp / (2 * ACC_MS2);
+    if (x <= dpa) return Math.sqrt(2 * x / ACC_MS2);
+    return total - Math.sqrt(2 * (L - x) / DEC_MS2);
+  }
 
   const S = {
     meta: null,
@@ -60,13 +113,17 @@
     days: {},          // day -> {list, byNo, types}
     day: 'weekday',
     train: null,
-    settings: { day: 'weekday', brightness: 100, showPass: false, colored: true, colorV: 2, mark: 'M', last: {} },
+    settings: { day: 'weekday', brightness: 100, showPass: false, colored: true, colorV: 2, mark: 'M', showSec: true, last: {} },
     edits: {},
     running: false,
     listDay: 'weekday',
     listLimit: 120,
     confirmed: {},     // trainKey -> Set(stopKey) 停車確認済み（このセッション内）
-    alert: null,       // { stop, mode: 'auto' | 'test' }
+    alert: null,       // { stop, mode: 'auto' | 'test' | 'sim' }
+    dist: null,        // distances.json（全15路線の駅間営業キロ・路線最高速度）
+    timeline: null,    // 現在列車の秒単位タイムライン（推定）
+    sim: { active: false, sec: 0, playing: false, rate: 1, lastTs: 0 },   // テスト用シミュレート時計
+    simConfirmed: {},  // シミュレート中の停車確認済み（本番の停車確認とは分離）
   };
 
   // 停車確認アラート: 到着（着がなければ発車）の何秒前から、何秒後までを接近とみなすか
@@ -161,9 +218,12 @@
     S.settings.last[day] = trainKey(day, S.train);
     saveSettings();
     loadEdits(trainKey(day, S.train));
+    S.timeline = null;
+    if (S.sim.active) exitSim(true);
     hideStopAlert();
     closeAllOverlays();
     renderAll();
+    if (S.running || S.sim.active) updateLivePosition(activeSec());
     if (!opts.silent) scrollGridTop();
   }
 
@@ -179,6 +239,226 @@
     const uniq = names.filter((n, i) => names.indexOf(n) === i);
     if (uniq.length === 1) return uniq[0];
     return `${uniq[0]}→${uniq[uniq.length - 1]}`;
+  }
+
+  // ------------------------------------------------------------------ v5: 秒単位タイムライン（推定）
+  function pairDist(a, b) {
+    if (!S.dist || !a || !b) return null;
+    const k = a < b ? `${a}|${b}` : `${b}|${a}`;
+    return S.dist.pairs[k] || null;
+  }
+  function typeCapOf(t) {
+    const tt = (t && t.tt && t.tt.length) ? t.tt : [(t && t.t) || '普通'];
+    let cap = 0;
+    tt.forEach((x) => { cap = Math.max(cap, TYPE_CAP[x] || 100); });
+    return cap || 100;
+  }
+  function dwellBaseOf(t) {
+    const tt = (t && t.tt && t.tt.length) ? t.tt : [(t && t.t) || '普通'];
+    let dw = 0;
+    tt.forEach((x) => { dw = Math.max(dw, TYPE_DWELL[x] || 15); });
+    return dw || 15;
+  }
+
+  // 1列車の全ステップ（停車・通過）に推定秒時刻を付与する。
+  //  - 公式PDFの分（HH:MM）の窓 [m*60, m*60+59] を必ず守る
+  //  - 走行は最小走行時分以上、停車は 4 秒以上、単調増加
+  //  - 通過駅は走行曲線に沿って距離比例で補間
+  function estimateTimeline(t) {
+    const seq = t.st || [];
+    const n = seq.length;
+    const cap = typeCapOf(t);
+    const dwellBase = dwellBaseOf(t);
+    const entries = new Array(n).fill(null);
+    const res = { entries, startSec: null, endSec: null, missing: 0, stopsCount: 0, fallback: 0 };
+    if (!n) return res;
+
+    // 連続エントリ間の距離・最高速度
+    const segs = [];
+    for (let i = 0; i < n - 1; i++) {
+      const p = pairDist(S.stations[seq[i][0]], S.stations[seq[i + 1][0]]);
+      if (p) segs.push(p);
+      else { res.missing++; segs.push({ km: 1.0, maxSpeed: 60 }); }
+    }
+
+    const stopIdx = [];
+    for (let i = 0; i < n; i++) { if (seq[i][1] >= 0 || seq[i][2] >= 0) stopIdx.push(i); }
+    const m = stopIdx.length;
+    res.stopsCount = m;
+    if (m === 0) return res;
+    if (m === 1) {
+      const i = stopIdx[0];
+      const a = seq[i][1], d = seq[i][2];
+      const tt = ((d >= 0 ? d : a) * 60) + 30;
+      entries[i] = { i, stop: true, arrSec: tt, depSec: tt };
+      res.startSec = tt; res.endSec = tt;
+      return res;
+    }
+
+    // 停車所間の km / vmax / 最小走行時分
+    const info = [];
+    for (let k = 0; k < m - 1; k++) {
+      const i0 = stopIdx[k], i1 = stopIdx[k + 1];
+      let km = 0, vmax = cap;
+      for (let j = i0; j < i1; j++) { km += segs[j].km; vmax = Math.min(vmax, segs[j].maxSpeed); }
+      info.push({ km, vmax, tmin: runTimeSec(km, vmax), i0, i1 });
+    }
+
+    // 公式PDFの分による窓
+    const W = [];
+    for (let k = 0; k < m; k++) {
+      const i = stopIdx[k];
+      const a = seq[i][1], d = seq[i][2];
+      if (k === 0) {
+        const tt = d >= 0 ? d : a;
+        W.push({ aLo: null, aHi: null, dLo: tt * 60, dHi: tt * 60 + 59 });
+      } else if (k === m - 1) {
+        const tt = a >= 0 ? a : d;
+        W.push({ aLo: tt * 60, aHi: tt * 60 + 59, dLo: null, dHi: null });
+      } else if (a >= 0 && d >= 0) {
+        W.push({ aLo: a * 60, aHi: a * 60 + 59, dLo: d * 60, dHi: d * 60 + 59 });
+      } else {
+        const tt = a >= 0 ? a : d;
+        W.push({ aLo: tt * 60, aHi: tt * 60 + 59, dLo: tt * 60, dHi: tt * 60 + 59 });
+      }
+    }
+
+    // 目標停留時間 D（分差がある駅はその分差に合わせる）
+    let Dt = [];
+    for (let k = 1; k < m - 1; k++) {
+      const i = stopIdx[k];
+      const a = seq[i][1], d = seq[i][2];
+      let tgt;
+      if (a >= 0 && d >= 0 && d > a) {
+        const nn = d - a;
+        tgt = nn === 1 ? 40 : nn * 60 - 5;
+      } else tgt = dwellBase;
+      Dt.push(tgt);
+    }
+    const Tmin = info.reduce((s, x) => s + x.tmin, 0);
+    const Tnom = W[m - 1].aLo - W[0].dLo;   // = (終着の分 - 始発の分) * 60
+    let slack = Tnom - Tmin - Dt.reduce((s, x) => s + x, 0);
+    if (slack < 0) {
+      const over = -slack;
+      const tot = Dt.reduce((s, x) => s + Math.max(0, x - DWELL_MIN), 0);
+      if (tot > 0) {
+        const f = Math.max(0, (tot - over) / tot);
+        Dt = Dt.map((x) => DWELL_MIN + (x - DWELL_MIN) * f);
+        slack = Tnom - Tmin - Dt.reduce((s, x) => s + x, 0);
+      }
+      if (slack < 0) slack = 0;
+    }
+    const Rt = info.map((x) => (Tmin > 0 ? x.tmin * (1 + slack / Tmin) : x.tmin));
+
+    // イベント列: [dep0, arr1, dep1, arr2, ..., arr_{m-1}]  N = 2m-2
+    const N = 2 * m - 2;
+    const lo = new Array(N).fill(0), hi = new Array(N).fill(0);
+    for (let k = 0; k < m; k++) {
+      if (k === 0) { lo[0] = W[0].dLo; hi[0] = W[0].dHi; }
+      else if (k === m - 1) { lo[N - 1] = W[k].aLo; hi[N - 1] = W[k].aHi; }
+      else {
+        lo[2 * k - 1] = W[k].aLo; hi[2 * k - 1] = W[k].aHi;
+        lo[2 * k] = W[k].dLo; hi[2 * k] = W[k].dHi;
+      }
+    }
+    const tgt = [], wt = [];
+    for (let k = 0; k < m - 1; k++) {
+      tgt.push(Rt[k]); wt.push(W_RUN);
+      if (k < m - 2) { tgt.push(Dt[k]); wt.push(W_DWELL); }
+    }
+
+    // 重み付き・箱制約付き Gauss-Seidel
+    const v = new Array(N);
+    for (let j = 0; j < N; j++) v[j] = (lo[j] + hi[j]) / 2;
+    for (let it = 0; it < GS_ITERS; it++) {
+      for (let j = 0; j < N; j++) {
+        let nv;
+        if (j === 0) nv = v[1] - tgt[0];
+        else if (j === N - 1) nv = v[N - 2] + tgt[N - 2];
+        else {
+          const wl = wt[j - 1], wr = wt[j];
+          nv = (wl * (v[j - 1] + tgt[j - 1]) + wr * (v[j + 1] - tgt[j])) / (wl + wr);
+        }
+        if (nv < lo[j]) nv = lo[j]; else if (nv > hi[j]) nv = hi[j];
+        v[j] = nv;
+      }
+    }
+    // ハード制約の補正（走行 >= tmin、停留 >= DWELL_MIN）
+    const vmin = info.map((x) => x.tmin);
+    for (let sw = 0; sw < REPAIR_SWEEPS; sw++) {
+      let changed = false;
+      for (let j = 1; j < N; j++) {
+        const needMin = (j % 2 === 1) ? vmin[j >> 1] : DWELL_MIN;
+        const need = v[j - 1] + needMin;
+        if (v[j] < need - 1e-6) { v[j] = Math.min(hi[j], need); changed = true; }
+      }
+      for (let j = N - 2; j >= 0; j--) {
+        const nj = j + 1;
+        const needMin = (nj % 2 === 1) ? vmin[nj >> 1] : DWELL_MIN;
+        const need = v[j + 1] - needMin;
+        if (v[j] > need + 1e-6) { v[j] = Math.max(lo[j], need); changed = true; }
+      }
+      if (!changed) break;
+    }
+    // 整数秒に丸め → 前進補正で制約維持
+    for (let j = 0; j < N; j++) v[j] = Math.round(v[j]);
+    let fb = 0;
+    for (let j = 1; j < N; j++) {
+      const needMin = (j % 2 === 1) ? vmin[j >> 1] : DWELL_MIN;
+      const need = v[j - 1] + (needMin > 0 ? Math.ceil(needMin - 1e-9) : 1);
+      if (v[j] < need) { v[j] = need; fb++; }
+    }
+    for (let j = 0; j < N; j++) {
+      const bHi = Math.floor(hi[j]), bLo = Math.ceil(lo[j]);
+      if (v[j] < bLo) { v[j] = bLo; fb++; }
+      else if (v[j] > bHi) { v[j] = bHi; fb++; }
+    }
+    res.fallback = fb;
+
+    for (let k = 0; k < m; k++) {
+      const i = stopIdx[k];
+      if (k === 0) entries[i] = { i, stop: true, arrSec: null, depSec: v[0] };
+      else if (k === m - 1) entries[i] = { i, stop: true, arrSec: v[N - 1], depSec: null };
+      else entries[i] = { i, stop: true, arrSec: v[2 * k - 1], depSec: v[2 * k] };
+    }
+
+    // 通過駅の通過時刻（走行曲線に沿って比例配分）
+    for (let k = 0; k < m - 1; k++) {
+      const i0 = info[k].i0, i1 = info[k].i1;
+      const dep = entries[i0].depSec, arr = entries[i1].arrSec;
+      const span = arr - dep;
+      const tmin = info[k].tmin, km = info[k].km;
+      let x = 0;
+      for (let j = i0 + 1; j < i1; j++) {
+        x += segs[j - 1].km;
+        let ps;
+        if (tmin > 0 && km > 0) {
+          const trel = runCurveTimeAt(x, km, info[k].vmax);
+          ps = dep + Math.round((span * trel) / tmin);
+        } else {
+          ps = dep + Math.round(span * (x / Math.max(km, 1e-9)));
+        }
+        ps = Math.max(dep + 1, Math.min(arr - 1, ps));
+        entries[j] = { i: j, stop: false, passSec: ps };
+      }
+    }
+    res.startSec = entries[stopIdx[0]].depSec;
+    res.endSec = entries[stopIdx[m - 1]].arrSec;
+    return res;
+  }
+
+  function ensureTimeline() {
+    if (!S.train) return null;
+    const key = trainKey(S.day, S.train);
+    if (!S.timeline || S.timeline._key !== key) {
+      S.timeline = estimateTimeline(S.train);
+      S.timeline._key = key;
+    }
+    return S.timeline;
+  }
+  function tlEntry(i) {
+    const tl = ensureTimeline();
+    return (tl && tl.entries) ? tl.entries[i] : null;
   }
 
   // ------------------------------------------------------------------ rendering
@@ -271,12 +551,28 @@
     fitTextWidth($('destName'), 11);
   }
 
+  // 時刻セル: HH:MM（+ 秒表示ONなら小さく :SS）
+  function setTimeCell(td, sec, showSec) {
+    td.textContent = '';
+    if (sec == null) return;
+    td.appendChild(document.createTextNode(fmtHMFromSec(sec)));
+    if (showSec) {
+      const sp = document.createElement('span');
+      sp.className = 'sec';
+      sp.textContent = ':' + pad2(Math.round(sec) % 60);
+      td.appendChild(sp);
+    }
+    td.title = `${fmtHMS(sec)}（距離・速度計算による推定値）`;
+  }
+
   function renderGrid() {
     const t = S.train;
     const table = $('ttGrid');
     table.innerHTML = '';
     if (!t) return;
     const showPass = !!S.settings.showPass;
+    const showSec = S.settings.showSec !== false;
+    ensureTimeline();
     const st = t.st;
     // first / last timed (stopping) index
     let firstTimed = -1, lastTimed = -1;
@@ -339,11 +635,14 @@
         // 中間駅: 公式PDFに片方しか無い場合も、同じ HH:MM を着・発の両方に表示する。
         const isFirst = r.i === firstTimed;
         const isLast = r.i === lastTimed;
-        const timeVal = (r.a >= 0 ? r.a : r.d);
-        if (!isFirst && timeVal >= 0) tdA.textContent = fmtMin(timeVal);
+        const tl = tlEntry(r.i);
+        if (!isFirst) {
+          const arrSec = tl && tl.arrSec != null ? tl.arrSec : null;
+          if (arrSec != null) setTimeCell(tdA, arrSec, showSec);
+        }
         if (!isLast) {
-          const depVal = (r.d >= 0 ? r.d : r.a);
-          if (depVal >= 0) tdD.textContent = fmtMin(depVal);
+          const depSec = tl && tl.depSec != null ? tl.depSec : null;
+          if (depSec != null) setTimeCell(tdD, depSec, showSec);
         }
         if (r.a >= 0 && r.d >= 0 && (r.d - r.a) >= 2) {
           tdSym.innerHTML = '<span class="wait">⊗</span>';
@@ -419,6 +718,7 @@
       S.edits.runAuto = true;
       saveEdits();
       $('fRun').value = name;
+      renderRunAutoBtn();
     }
   }
 
@@ -428,6 +728,18 @@
     $('fCarBadge').textContent = S.edits.carBadge != null ? (S.edits.carBadge || '·') : '簡';
     $('fSlow').value = S.edits.slow != null ? S.edits.slow : '';
     $('fNote').value = S.edits.note != null ? S.edits.note : '';
+    renderRunAutoBtn();
+  }
+
+  // 走行地点の自動更新状態（自動 / 手入力）ボタン
+  function renderRunAutoBtn() {
+    const b = $('btnRunAuto');
+    if (!b) return;
+    const auto = S.edits.runAuto !== false;
+    b.classList.toggle('on', auto);
+    b.classList.toggle('manual', !auto);
+    b.textContent = auto ? '自動' : '自動に戻す';
+    b.title = auto ? '走行地点は乗務開始・シミュレート中に現在位置へ自動更新されます' : 'タップで自動更新に戻す';
   }
 
   function renderDaySegs() {
@@ -436,6 +748,7 @@
     document.querySelectorAll('#daySegModal button').forEach((b) => b.classList.toggle('on', b.dataset.day === S.day));
     $('mnuPass').classList.toggle('on', !!S.settings.showPass);
     $('mnuColor').classList.toggle('on', !!S.settings.colored);
+    $('mnuSec').classList.toggle('on', S.settings.showSec !== false);
     const passEl = $('mnuPass');
     passEl.textContent = S.settings.showPass ? '通過駅も表示中（停車駅のみに戻す）' : '通過駅も表示する';
     $('dayNote').textContent = `現在表示中: ${dayLabel(S.day)}ダイヤ`;
@@ -467,64 +780,91 @@
     nums.innerHTML = nh;
   }
 
-  function tickClock() {
+  function realNowSec() {
     const now = new Date();
-    const h = now.getHours(), m = now.getMinutes(), s = now.getSeconds(), ms = now.getMilliseconds();
-    $('digi').textContent = `${pad2(h)} : ${pad2(m)} : ${pad2(s)}`;
-    const sec = s + ms / 1000;
-    const min = m + sec / 60;
-    const hr = (h % 12) + min / 60;
+    let sec = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds() + now.getMilliseconds() / 1000;
+    if (S.train) {
+      const f = S.train.f != null ? S.train.f : 0;
+      if (f >= 20 * 60 && sec < 6 * 3600) sec += 86400;   // 深夜帯の列車
+    }
+    return sec;
+  }
+  // 表示・判定の基準時刻: シミュレート中は simSec、通常は現在時刻（秒）
+  function activeSec() { return S.sim.active ? S.sim.sec : realNowSec(); }
+
+  function tickClock() {
+    const nowMs = Date.now();
+    if (S.sim.active) {
+      if (S.sim.playing) {
+        const dt = Math.min(1, Math.max(0, (nowMs - (S.sim.lastTs || nowMs)) / 1000));
+        S.sim.sec += dt * S.sim.rate;
+        const tl = ensureTimeline();
+        if (tl && tl.endSec != null && S.sim.sec >= tl.endSec + 30) {
+          S.sim.sec = tl.endSec + 30;
+          setSimPlaying(false);
+        }
+      }
+      S.sim.lastTs = nowMs;
+    }
+    const cur = activeSec();
+    const hh = Math.floor(cur / 3600);
+    const mm = Math.floor(cur / 60) % 60;
+    const ssFrac = cur % 60;
+    $('digi').textContent = `${pad2(hh)} : ${pad2(mm)} : ${pad2(Math.floor(ssFrac))}`;
+    const sec = ssFrac;
+    const min = mm + sec / 60;
+    const hr = (hh % 12) + min / 60;
     $('hHand').setAttribute('transform', `rotate(${(hr * 30).toFixed(2)} 50 50)`);
     $('mHand').setAttribute('transform', `rotate(${(min * 6).toFixed(2)} 50 50)`);
     $('sHand').setAttribute('transform', `rotate(${(sec * 6).toFixed(2)} 50 50)`);
-    if (S.running) {
-      updateRunningHighlight(now);
-      checkStopAlert(now);
+    if (S.running || S.sim.active) {
+      updateRunningHighlight(cur);
+      checkStopAlert(cur);
+      updateLivePosition(cur);
     }
+    updateSimUI(cur);
   }
 
-  function nowMinutes(now) {
-    let mins = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
-    if (!S.train) return mins;
-    const f = S.train.f != null ? S.train.f : 0;
-    if (f >= 20 * 60 && mins < 6 * 60) mins += 1440;   // 深夜帯の列車
-    return mins;
-  }
-
-  function updateRunningHighlight(now) {
+  function updateRunningHighlight(curSec) {
     const rows = document.querySelectorAll('#ttGrid tr[data-idx]');
     rows.forEach((r) => r.classList.remove('now'));
     const ns = $('nextStop');
-    if (!S.running || !S.train) { ns.hidden = true; return; }
-    const cur = nowMinutes(now || new Date());
-    const st = S.train.st;
-    let nextIdx = -1;
-    for (let i = 0; i < st.length; i++) {
-      const a = st[i][1], d = st[i][2];
-      const t = d >= 0 ? d : a;
-      if (t >= 0 && t >= cur) { nextIdx = i; break; }
+    if ((!S.running && !S.sim.active) || !S.train) { ns.hidden = true; return; }
+    if (curSec == null) curSec = activeSec();
+    const showSec = S.settings.showSec !== false;
+    const stops = stopList(S.train);
+    let next = null;
+    for (const s of stops) {
+      const depSec = s.depSec != null ? s.depSec : s.arrSec;   // 次の停車駅（終着は到着時刻）
+      if (depSec != null && depSec >= curSec) { next = s; break; }
     }
-    if (nextIdx < 0) {
+    if (!next) {
       ns.hidden = false;
       ns.textContent = '全停車駅を通過（運転終了）';
       return;
     }
-    const row = document.querySelector(`#ttGrid tr[data-idx="${nextIdx}"]`);
+    const row = document.querySelector(`#ttGrid tr[data-idx="${next.i}"]`);
     if (row) row.classList.add('now');
-    const name = shortName(S.stations[st[nextIdx][0]]);
-    const tt = st[nextIdx][2] >= 0 ? st[nextIdx][2] : st[nextIdx][1];
+    const name = shortName(next.name);
+    const ttSec = next.depSec != null ? next.depSec : next.arrSec;
     ns.hidden = false;
-    ns.textContent = `▲ 次の停車駅: ${name} ${fmtMin(tt)}`;
+    ns.textContent = `▲ 次の停車駅: ${name} ${showSec ? fmtHMS(ttSec) : fmtHMFromSec(ttSec)}`;
   }
 
   // ------------------------------------------------------------------ stop confirmation alert
   // 停車駅の一覧（通過駅を除く）。各駅に表示用の着時刻（arr）・発時刻（dep）と始発/終着フラグを持たせる。
   // 公式PDFは始発駅に発時刻だけ、終着駅に着時刻だけ（データ上は dep 側）を持つことがあるため補正する。
   function stopList(t) {
+    ensureTimeline();
     const stops = [];
     t.st.forEach((s, i) => {
       if (s[1] < 0 && s[2] < 0) return;
-      stops.push({ i, name: S.stations[s[0]] || '', a: s[1], d: s[2] });
+      const e = tlEntry(i);
+      stops.push({
+        i, name: S.stations[s[0]] || '', a: s[1], d: s[2],
+        arrSec: e && e.stop ? e.arrSec : null,
+        depSec: e && e.stop ? e.depSec : null,
+      });
     });
     stops.forEach((s, k) => {
       s.first = k === 0;
@@ -538,20 +878,36 @@
   function stopKey(s) { return `${s.i}:${s.a}:${s.d}`; }
 
   function stopTimeSec(s) {
+    if (s.arrSec != null) return s.arrSec;
+    if (s.depSec != null) return s.depSec;
     const m = s.arr != null ? s.arr : s.dep;
     return m == null ? null : m * 60;
   }
   // 接近とみなす時間帯の終わり（秒）: 到着+15秒。停車時間（着→発）がある駅は発車時刻まで待てる。
   function stopWindowEndSec(s, tSec) {
-    const depSec = s.dep != null ? s.dep * 60 : tSec;
+    const depSec = s.depSec != null ? s.depSec : tSec;
     return Math.max(tSec + STOP_ALERT_AFTER_SEC, depSec);
   }
 
-  function confirmedSet() {
+  function confirmedSet(sim) {
     if (!S.train) return new Set();
+    const map = sim ? S.simConfirmed : S.confirmed;
     const k = trainKey(S.day, S.train);
-    if (!S.confirmed[k]) S.confirmed[k] = new Set();
-    return S.confirmed[k];
+    if (!map[k]) map[k] = new Set();
+    return map[k];
+  }
+
+  // 停車確認画面の着・発時刻（秒表示ONなら HH:MM:SS、OFFなら HH:MM）
+  function renderStopAlertTimes(stop) {
+    const showSec = S.settings.showSec !== false;
+    $('saArr').textContent = stop.arrSec != null ? (showSec ? fmtHMS(stop.arrSec) : fmtHMFromSec(stop.arrSec))
+      : (stop.arr != null ? fmtMin(stop.arr) : '—');
+    $('saDep').textContent = stop.depSec != null ? (showSec ? fmtHMS(stop.depSec) : fmtHMFromSec(stop.depSec))
+      : (stop.dep != null ? fmtMin(stop.dep) : '—');
+    $('saArr').title = stop.arrSec != null ? `${fmtHMS(stop.arrSec)}着（距離・速度計算による推定値）` : '始発（着時刻なし）';
+    $('saDep').title = stop.depSec != null ? `${fmtHMS(stop.depSec)}発（距離・速度計算による推定値）` : '終着（発時刻なし）';
+    const note = $('saNote');
+    if (note) note.hidden = !showSec;
   }
 
   function showStopAlert(stop, mode) {
@@ -562,16 +918,13 @@
     const nm = shortName(stop.name);
     $('saStation').textContent = `${nm}停車`;
     $('saStation').title = stop.name;
-    $('saArr').textContent = stop.arr != null ? fmtMin(stop.arr) : '—';
-    $('saDep').textContent = stop.dep != null ? fmtMin(stop.dep) : '—';
-    $('saDep').title = stop.dep != null ? `${fmtMin(stop.dep)}発` : '終着（発時刻なし）';
-    $('saArr').title = stop.arr != null ? `${fmtMin(stop.arr)}着` : '始発（着時刻なし）';
+    renderStopAlertTimes(stop);
     // 右パネルの走行地点にも接近駅名を表示（手入力があれば尊重）
     setRunAuto(nm);
     $('stopAlert').hidden = false;
     document.querySelector('.left').classList.add('alerting');
     fitTextWidth($('saStation'), 16);
-    if (S.running) updateRunningHighlight(new Date());
+    if (S.running || S.sim.active) updateRunningHighlight(activeSec());
     try { $('stopAlert').scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ }
   }
 
@@ -585,16 +938,18 @@
 
   function confirmStopAlert() {
     const a = S.alert;
-    if (a && a.mode === 'auto' && S.train) confirmedSet().add(stopKey(a.stop));
+    if (a && S.train && (a.mode === 'auto' || a.mode === 'sim')) confirmedSet(a.mode === 'sim').add(stopKey(a.stop));
     hideStopAlert();
-    if (S.running) updateRunningHighlight(new Date());
+    if (S.running || S.sim.active) updateRunningHighlight(activeSec());
   }
 
-  // 乗務中: 現在時刻が未確認の停車駅の接近時間帯に入っていたら自動で停車確認画面を出す
-  function checkStopAlert(now) {
-    if (!S.running || !S.train || S.alert) return;
-    const curSec = nowMinutes(now || new Date()) * 60;
-    const conf = confirmedSet();
+  // 乗務中（またはシミュレート中）: 未確認の停車駅の接近時間帯に入っていたら自動で停車確認画面を出す
+  function checkStopAlert(curSec) {
+    if (!S.train || S.alert) return;
+    if (!S.running && !S.sim.active) return;
+    if (curSec == null) curSec = activeSec();
+    const isSim = S.sim.active;
+    const conf = confirmedSet(isSim);
     const stops = stopList(S.train);
     for (const s of stops) {
       const tSec = stopTimeSec(s);
@@ -602,7 +957,7 @@
       if (conf.has(stopKey(s))) continue;
       const start = tSec - STOP_ALERT_BEFORE_SEC;
       const end = stopWindowEndSec(s, tSec);
-      if (curSec >= start && curSec <= end) { showStopAlert(s, 'auto'); return; }
+      if (curSec >= start && curSec <= end) { showStopAlert(s, isSim ? 'sim' : 'auto'); return; }
       if (curSec < start) return;   // これより先の駅はまだ先
     }
   }
@@ -612,11 +967,11 @@
     if (!S.train) return;
     const stops = stopList(S.train);
     if (!stops.length) return;
-    const curSec = nowMinutes(new Date()) * 60;
-    const conf = confirmedSet();
+    const curSec = activeSec();
+    const conf = confirmedSet(S.sim.active);
     let pick = null;
-    if (S.running) {
-      // 乗務中なら、本来出るはずの「次の停車駅」
+    if (S.running || S.sim.active) {
+      // 乗務中・シミュレート中なら、本来出るはずの「次の停車駅」
       for (const s of stops) {
         const tSec = stopTimeSec(s);
         if (tSec == null || conf.has(stopKey(s))) continue;
@@ -630,8 +985,168 @@
       // 全駅が過ぎている場合は運行後半（約3/4地点）の代表駅をプレビュー
       pick = stops[Math.min(stops.length - 2, Math.max(1, Math.round((stops.length - 1) * 0.75)))] || stops[0];
     }
-    showStopAlert(pick, 'test');
+    showStopAlert(pick, S.sim.active ? 'sim' : 'test');
   }
+
+  // ------------------------------------------------------------------ v5: 走行地点の自動移動
+  function entryName(i) {
+    const t = S.train;
+    return t && t.st[i] ? shortName(S.stations[t.st[i][0]] || '') : '';
+  }
+  // 時刻 curSec のときの走行地点ラベル（駅名 / 駅A〜駅B間）
+  function positionLabel(tl, curSec) {
+    const ent = tl.entries;
+    let first = -1, last = -1;
+    for (let i = 0; i < ent.length; i++) {
+      if (ent[i]) { if (first < 0) first = i; last = i; }
+    }
+    if (first < 0) return null;
+    const eF = ent[first];
+    const startDep = eF.stop ? eF.depSec : eF.passSec;
+    if (curSec < startDep) return entryName(first);
+    for (let i = first; i <= last; i++) {
+      const e = ent[i];
+      if (!e) continue;
+      if (e.stop) {
+        // 停車中（停車駅に停まっている）
+        if ((e.arrSec == null || curSec >= e.arrSec) && (e.depSec == null || curSec < e.depSec)) {
+          return entryName(i);
+        }
+      }
+      const tLeave = e.stop ? e.depSec : e.passSec;
+      if (tLeave == null) continue;
+      if (curSec >= tLeave) {
+        let j = i + 1;
+        while (j <= last && !ent[j]) j++;
+        if (j > last) return entryName(last);   // 終着駅に到着後
+        const ne = ent[j];
+        const tArr = ne.stop ? (ne.arrSec != null ? ne.arrSec : ne.depSec) : ne.passSec;
+        if (curSec < tArr) return `${entryName(i)}〜${entryName(j)}間`;
+      }
+    }
+    return entryName(last);
+  }
+
+  function updateLivePosition(curSec) {
+    if (!S.train) return;
+    if (!S.running && !S.sim.active) return;
+    if (S.edits.runAuto === false) return;   // 手入力があれば上書きしない
+    const tl = ensureTimeline();
+    if (!tl) return;
+    if (curSec == null) curSec = activeSec();
+    const label = positionLabel(tl, curSec);
+    if (label == null) return;
+    if (S.edits.run !== label || S.edits.runAuto !== true) {
+      S.edits.run = label;
+      S.edits.runAuto = true;
+      saveEdits();
+      $('fRun').value = label;
+    }
+  }
+
+  // ------------------------------------------------------------------ v5: 走行シミュレート（テスト時計）
+  function simBounds() {
+    const tl = ensureTimeline();
+    if (!tl || tl.startSec == null) return null;
+    const lo = Math.floor(tl.startSec - 60);
+    const hi = Math.max(Math.ceil(tl.endSec + 60), lo + 60);
+    return { lo, hi };
+  }
+
+  function startSim(sec) {
+    if (!S.train) return;
+    const tl = ensureTimeline();
+    if (!tl || tl.startSec == null) return;
+    S.sim.active = true;
+    S.sim.playing = false;
+    S.sim.lastTs = Date.now();
+    if (sec != null) S.sim.sec = sec;
+    else {
+      const b = simBounds();
+      const rn = realNowSec();
+      if (b && rn >= b.lo && rn <= b.hi) S.sim.sec = rn;
+      else S.sim.sec = tl.startSec - 70;   // 発車70秒前（停車確認の60秒前より手前）から開始
+    }
+    hideStopAlert();
+    $('simBar').hidden = false;
+    setSimPlaying(false);
+    tickClock();
+  }
+
+  function exitSim(silent) {
+    if (!S.sim.active) { $('simBar').hidden = true; $('ovSim').hidden = true; return; }
+    S.sim.active = false;
+    S.sim.playing = false;
+    $('simBar').hidden = true;
+    $('ovSim').hidden = true;
+    if (S.alert && S.alert.mode === 'sim') hideStopAlert();
+    setSimPlaying(false);
+    if (!silent) {
+      tickClock();
+      toast('現在時刻に戻しました');
+    }
+  }
+
+  function setSimPlaying(on) {
+    S.sim.playing = !!on;
+    if (on) S.sim.lastTs = Date.now();
+    const pl = $('simPlay');
+    if (pl) pl.textContent = S.sim.playing ? '⏸ 一時停止' : '▶ 再生';
+    const bp = $('simBarPlay');
+    if (bp) bp.textContent = S.sim.playing ? '⏸' : '▶';
+  }
+
+  function simSetSec(sec) {
+    const b = simBounds();
+    if (!b || !S.sim.active) return;
+    S.sim.sec = Math.max(b.lo, Math.min(b.hi, sec));
+    S.sim.lastTs = Date.now();
+    tickClock();
+  }
+
+  function updateSimUI(cur) {
+    if (!S.sim.active) return;
+    const tl = ensureTimeline();
+    if (!tl || tl.startSec == null) return;
+    const tStr = fmtHMS(Math.floor(S.sim.sec));
+    const st = $('simTime'); if (st) st.textContent = tStr;
+    const bt = $('simBarTime'); if (bt) bt.textContent = tStr;
+    const br = $('simBarRate'); if (br) br.textContent = `${S.sim.rate}×`;
+    const b = simBounds();
+    if (b) {
+      const rg = $('simRange');
+      if (rg) {
+        rg.value = String(Math.max(0, Math.min(1000, Math.round(1000 * (S.sim.sec - b.lo) / (b.hi - b.lo)))));
+      }
+    }
+    const sub = $('simSub');
+    if (sub && S.train) {
+      sub.textContent = `${shortName(S.train.o)} ${fmtHMS(tl.startSec)} 発 → ${shortName(S.train.d)} ${fmtHMS(tl.endSec)} 着（推定・距離／速度計算）`;
+    }
+  }
+
+  function openSimPanel() {
+    if (!S.train) return;
+    if (!S.sim.active) startSim();
+    updateSimUI(activeSec());
+    $('ovSim').hidden = false;
+  }
+
+  function simJumpTo(kind) {
+    if (!S.train) return;
+    if (!S.sim.active) startSim();
+    const tl = ensureTimeline();
+    if (!tl || tl.startSec == null) return;
+    if (kind === 'dep') { simSetSec(tl.startSec - 10); return; }
+    // 最初の途中駅（到着時刻あり）の 70 秒前
+    const stops = stopList(S.train);
+    let target = null;
+    for (let k = 1; k < stops.length - 1; k++) { if (stops[k].arrSec != null) { target = stops[k]; break; } }
+    if (!target) target = stops[stops.length - 1];
+    if (target && target.arrSec != null) simSetSec(target.arrSec - 70);
+    else simSetSec(tl.startSec - 10);
+  }
+
 
   // ------------------------------------------------------------------ day switching
   async function switchDay(day) {
@@ -879,8 +1394,10 @@
       </div>
       <h4>データの注意点</h4>
       <ul>
-        <li>公式PDFは<b>秒を切り捨てて</b>掲載しているため、このアプリでも秒は表示しません（HH:MM表示）。</li>
-        <li>公式PDFで着・発の両方の記載がある駅はその時刻を表示し、着時刻がない中間駅は省略せず、<b>発車時刻と同じ分（HH:MM）</b>を着欄に表示しています（秒単位はPDF非掲載）。公式PDFで発時刻がない中間駅も同様に着時刻と同じ分を発欄に表示します。始発駅の着欄は空欄、終着駅の発欄は空欄です。</li>
+        <li>公式PDFは<b>秒を切り捨てて</b>掲載しているため、分（HH:MM）はPDFの記載どおりです。時刻の右に小さく表示する<b>「:SS」は、駅間の営業キロ（全15路線・${(S.dist && S.dist.audit && S.dist.audit.uniquePairs) || 307}区間）と路線最高速度・加減速性能（加速2.8・減速3.8 km/h/s）から走行曲線を計算した推定値</b>です（⋮メニュー「秒表示（推定）」でON/OFF切替、既定ON）。</li>
+        <li>営業キロは日本語版Wikipedia 各路線記事「駅一覧」の駅間キロ・営業キロ（名古屋鉄道公式の路線データに基づく）、最高速度は同「路線諸元」の値です。推定値は参考値であり、公式の秒時刻ではありません。</li>
+        <li>⋮メニュー「走行シミュレート（テスト）」で、発車10秒前や途中駅到着70秒前などに飛ばして、走行地点の自動移動・停車確認画面・秒表示をテストできます。</li>
+        <li>公式PDFで着・発の両方の記載がある駅はその時刻を表示し、着時刻がない中間駅は省略せず、<b>発車時刻と同じ分（HH:MM）</b>を着欄に表示しています（秒は推定）。公式PDFで発時刻がない中間駅も同様に着時刻と同じ分を発欄に表示します。始発駅の着欄は空欄、終着駅の発欄は空欄です。</li>
         <li>通過駅は「レ」、着と発の差が2分以上ある駅は「⊗」で表示します（⋮メニューで「通過駅も表示」に切替可）。</li>
         <li>複数路線にまたがる直通列車は、公式PDFの同一列車番号・同一時刻の区間を連結して1本の列車として表示しています（区間で種別が変わる列車は種別バーのツールチップに表示）。</li>
         <li>同じ列車番号が別路線に複数ある場合（例: 平日「980」は名古屋本線・三河線・尾西線に各1本）は、列車番号入力後に選択肢を表示します。</li>
@@ -905,10 +1422,10 @@
 
   // ------------------------------------------------------------------ overlays
   function closeAllOverlays() {
-    ['ovNumber', 'ovList', 'ovMenu', 'ovInfo', 'ovDay'].forEach((id) => { const el = $(id); if (el) el.hidden = true; });
+    ['ovNumber', 'ovList', 'ovMenu', 'ovInfo', 'ovDay', 'ovSim'].forEach((id) => { const el = $(id); if (el) el.hidden = true; });
   }
   function anyOverlayOpen() {
-    return ['ovNumber', 'ovList', 'ovMenu', 'ovInfo', 'ovDay'].some((id) => !$(id).hidden);
+    return ['ovNumber', 'ovList', 'ovMenu', 'ovInfo', 'ovDay', 'ovSim'].some((id) => !$(id).hidden);
   }
 
   // ------------------------------------------------------------------ events
@@ -946,7 +1463,27 @@
     // side panel edits
     const bid = (id, key) => $(id).addEventListener('input', (e) => { S.edits[key] = e.target.value; saveEdits(); });
     bid('fRun', 'run'); bid('fCar', 'carNo'); bid('fSlow', 'slow'); bid('fNote', 'note');
-    $('fRun').addEventListener('input', () => { S.edits.runAuto = false; });
+    $('fRun').addEventListener('input', () => {
+      // 手入力があれば自動更新を止める。空欄に戻すと自動モードに戻る。
+      if ($('fRun').value.trim() === '') {
+        S.edits.runAuto = true;
+        if (S.running || S.sim.active) updateLivePosition(activeSec());
+      } else {
+        S.edits.runAuto = false;
+      }
+      renderRunAutoBtn();
+    });
+    $('btnRunAuto').addEventListener('click', () => {
+      S.edits.runAuto = true;
+      saveEdits();
+      renderRunAutoBtn();
+      if (S.running || S.sim.active) {
+        updateLivePosition(activeSec());
+        toast('走行地点を現在位置に合わせました（自動）');
+      } else {
+        toast('走行地点: 自動（乗務開始・シミュレート中に現在位置へ更新）');
+      }
+    });
 
     // 停車確認画面
     $('saConfirm').addEventListener('click', confirmStopAlert);
@@ -967,8 +1504,9 @@
       $('btnStart').classList.toggle('active', S.running);
       $('btnStart').setAttribute('aria-pressed', String(S.running));
       $('btnStart').textContent = S.running ? '乗務中（タップで終了）' : '乗務開始';
-      if (S.running) { updateRunningHighlight(new Date()); checkStopAlert(new Date()); toast('乗務開始: 現在時刻から次の停車駅を表示します'); }
-      else { $('nextStop').hidden = true; updateRunningHighlight(new Date()); }
+      const cur = activeSec();
+      if (S.running) { updateRunningHighlight(cur); checkStopAlert(cur); updateLivePosition(cur); toast('乗務開始: 現在時刻から次の停車駅を表示します'); }
+      else { $('nextStop').hidden = true; updateRunningHighlight(cur); }
     });
 
     // timetable grid: 停車駅の行をタップで選択（進段）
@@ -1017,6 +1555,15 @@
       S.settings.colored = !S.settings.colored; S.settings.colorV = 2; saveSettings(); $('ovMenu').hidden = true;
       renderAll(); toast(S.settings.colored ? '種別を色分け表示します' : '種別の色分けを解除しました');
     });
+    $('mnuSec').addEventListener('click', () => {
+      S.settings.showSec = !(S.settings.showSec !== false);
+      saveSettings(); $('ovMenu').hidden = true;
+      renderAll();
+      if (S.alert) renderStopAlertTimes(S.alert.stop);
+      if (S.running || S.sim.active) updateRunningHighlight(activeSec());
+      toast(S.settings.showSec ? '秒表示（推定）: ON' : '秒表示（推定）: OFF（HH:MM表示）');
+    });
+    $('mnuSim').addEventListener('click', () => { $('ovMenu').hidden = true; openSimPanel(); });
     $('mnuStopTest').addEventListener('click', () => { $('ovMenu').hidden = true; openStopAlertTest(); });
     $('mnuInfo').addEventListener('click', () => { $('ovMenu').hidden = true; openInfo(); });
     $('mnuReset').addEventListener('click', () => {
@@ -1034,11 +1581,43 @@
       switchDay(b.dataset.day);
     });
 
+    // 走行シミュレート（テスト）
+    const toggleSimPlay = () => {
+      if (!S.sim.active) return;
+      const tl = ensureTimeline();
+      if (!S.sim.playing && tl && tl.endSec != null && S.sim.sec >= tl.endSec + 29) S.sim.sec = tl.startSec - 10;
+      setSimPlaying(!S.sim.playing);
+    };
+    $('simPlay').addEventListener('click', toggleSimPlay);
+    $('simBarPlay').addEventListener('click', toggleSimPlay);
+    $('simBarOpen').addEventListener('click', () => openSimPanel());
+    $('simBarExit').addEventListener('click', () => exitSim());
+    $('simExit').addEventListener('click', () => exitSim());
+    $('simRates').addEventListener('click', (e) => {
+      const b = e.target.closest('button[data-rate]'); if (!b) return;
+      S.sim.rate = Number(b.dataset.rate) || 1;
+      document.querySelectorAll('#simRates button').forEach((x) => x.classList.toggle('on', x === b));
+      updateSimUI(activeSec());
+    });
+    $('simRange').addEventListener('input', () => {
+      if (!S.sim.active) return;
+      const b = simBounds(); if (!b) return;
+      const val = Number($('simRange').value);
+      S.sim.sec = b.lo + (b.hi - b.lo) * val / 1000;
+      S.sim.lastTs = Date.now();
+      tickClock();
+    });
+    $('simMinus30').addEventListener('click', () => { if (S.sim.active) simSetSec(S.sim.sec - 30); });
+    $('simPlus30').addEventListener('click', () => { if (S.sim.active) simSetSec(S.sim.sec + 30); });
+    $('simPlus120').addEventListener('click', () => { if (S.sim.active) simSetSec(S.sim.sec + 120); });
+    $('simJumpDep').addEventListener('click', () => simJumpTo('dep'));
+    $('simJumpArr').addEventListener('click', () => simJumpTo('arr'));
+
     // generic close buttons & background click
     document.querySelectorAll('[data-close]').forEach((b) => {
       b.addEventListener('click', () => { $(b.dataset.close).hidden = true; });
     });
-    ['ovNumber', 'ovInfo', 'ovDay', 'ovMenu'].forEach((id) => {
+    ['ovNumber', 'ovInfo', 'ovDay', 'ovMenu', 'ovSim'].forEach((id) => {
       $(id).addEventListener('click', (e) => { if (e.target === $(id)) $(id).hidden = true; });
     });
     document.addEventListener('keydown', (e) => {
@@ -1062,12 +1641,14 @@
     $('app').style.setProperty('--bright', ((S.settings.brightness || 100) / 100).toFixed(2));
 
     try {
-      const [stations, meta] = await Promise.all([
+      const [stations, meta, dist] = await Promise.all([
         fetchJSON('data/stations.json'),
         fetchJSON('data/meta.json').catch(() => null),
+        fetchJSON('data/distances.json').catch(() => null),
       ]);
       S.stations = stations;
       S.meta = meta;
+      S.dist = dist;
     } catch (e) {
       $('ttGrid').innerHTML = '<tbody><tr><td colspan="4">データの読み込みに失敗しました。ローカルHTTPサーバー経由で開いてください。</td></tr></tbody>';
       return;
