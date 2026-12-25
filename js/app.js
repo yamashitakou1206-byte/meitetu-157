@@ -74,6 +74,62 @@
   const TYPE_CAP = { '普通': 95, '準急': 100, '急行': 110, '快急': 110, '特急': 120, '快特': 120, 'μＳ': 120 };
   const TYPE_DWELL = { '普通': 12, '準急': 14, '急行': 18, '快急': 20, '特急': 25, '快特': 25, 'μＳ': 25 };
   const W_RUN = 1.0, W_DWELL = 5.0, DWELL_MIN = 4.0, GS_ITERS = 600, REPAIR_SWEEPS = 6;
+  // v6: 推定秒は 15 秒刻み（:00 / :15 / :30 / :45）に四捨五入。最小走行時分を下回る区間にはペナルティ
+  const TICK_PENALTY = 40;
+
+  // v6: 15 秒刻みスナップの動的計画法（step=15 が通常、5 はフォールバック）。
+  // 各イベント（発車・到着）の候補 = 分窓 [m*60, m*60+59] 内の刻み（15秒なら :00/:15/:30/:45 の4つ）。
+  // ハード制約: 分窓内 / 連続イベントが刻み1つ以上進む（着<発、発<次の着）。
+  // ソフト制約: 走行が最小走行時分（tmin）に足りない分だけ TICK_PENALTY/秒。
+  // コスト: 連続値 v からの偏差 |tick - v|。返り値 { ticks, penalized } または null。
+  function snapTicks(v, lo, hi, vmin, step) {
+    const N = v.length;
+    const cand = new Array(N);
+    for (let j = 0; j < N; j++) {
+      const base = Math.floor(lo[j] / 60) * 60;
+      const cs = [];
+      for (let t = base; t <= hi[j] + 1e-9; t += step) {
+        if (t >= lo[j] - 1e-9) cs.push(t);
+      }
+      if (!cs.length) return null;
+      cand[j] = cs;
+    }
+    const INF = 1e18;
+    const dp = new Array(N), bp = new Array(N);
+    for (let j = 0; j < N; j++) {
+      dp[j] = new Array(cand[j].length).fill(INF);
+      bp[j] = new Array(cand[j].length).fill(-1);
+    }
+    for (let a = 0; a < cand[0].length; a++) dp[0][a] = Math.abs(cand[0][a] - v[0]);
+    for (let j = 1; j < N; j++) {
+      const isArr = (j % 2 === 1);   // 奇数 = 到着（直前は発車なので走行区間）
+      const ceilMin = isArr ? Math.max(step, Math.ceil(vmin[j >> 1] - 1e-9)) : step;
+      let any = false;
+      for (let a = 0; a < cand[j].length; a++) {
+        const tj = cand[j][a];
+        for (let b = 0; b < cand[j - 1].length; b++) {
+          if (dp[j - 1][b] >= INF) continue;
+          const gap = tj - cand[j - 1][b];
+          if (gap < step) continue;
+          const shortfall = isArr ? Math.max(0, ceilMin - gap) : 0;
+          const c = dp[j - 1][b] + Math.abs(tj - v[j]) + shortfall * TICK_PENALTY;
+          if (c < dp[j][a]) { dp[j][a] = c; bp[j][a] = b; }
+        }
+        if (dp[j][a] < INF) any = true;
+      }
+      if (!any) return null;
+    }
+    let a = 0;
+    for (let k = 1; k < cand[N - 1].length; k++) if (dp[N - 1][k] < dp[N - 1][a]) a = k;
+    if (dp[N - 1][a] >= INF) return null;
+    const ticks = new Array(N);
+    for (let j = N - 1; j >= 0; j--) { ticks[j] = cand[j][a]; a = bp[j][a]; }
+    let penalized = 0;
+    for (let j = 1; j < N; j += 2) {
+      if (ticks[j] - ticks[j - 1] < Math.ceil(vmin[j >> 1] - 1e-9)) penalized++;
+    }
+    return { ticks, penalized };
+  }
 
   // 停車→停車の最小走行時分（秒）
   function runTimeSec(distKm, vKmh) {
@@ -270,7 +326,7 @@
     const cap = typeCapOf(t);
     const dwellBase = dwellBaseOf(t);
     const entries = new Array(n).fill(null);
-    const res = { entries, startSec: null, endSec: null, missing: 0, stopsCount: 0, fallback: 0 };
+    const res = { entries, startSec: null, endSec: null, missing: 0, stopsCount: 0, fallback: 0, fallback5: 0, tickStep: 0 };
     if (!n) return res;
 
     // 連続エントリ間の距離・最高速度
@@ -400,20 +456,31 @@
       }
       if (!changed) break;
     }
-    // 整数秒に丸め → 前進補正で制約維持
-    for (let j = 0; j < N; j++) v[j] = Math.round(v[j]);
-    let fb = 0;
-    for (let j = 1; j < N; j++) {
-      const needMin = (j % 2 === 1) ? vmin[j >> 1] : DWELL_MIN;
-      const need = v[j - 1] + (needMin > 0 ? Math.ceil(needMin - 1e-9) : 1);
-      if (v[j] < need) { v[j] = need; fb++; }
+    // v6: 連続値 v を 15 秒刻み（:00 / :15 / :30 / :45）に四捨五入してスナップ。
+    // 15 秒刻みで解が無い極端な列車（同一分に 5 イベント以上など）だけ 5 秒刻み→整数秒にフォールバック。
+    let ticks = null;
+    const snap15 = snapTicks(v, lo, hi, vmin, 15);
+    if (snap15) { ticks = snap15.ticks; res.fallback = snap15.penalized; res.tickStep = 15; }
+    if (!ticks) {
+      const snap5 = snapTicks(v, lo, hi, vmin, 5);
+      if (snap5) { ticks = snap5.ticks; res.fallback = snap5.penalized; res.fallback5 = 1; res.tickStep = 5; }
     }
-    for (let j = 0; j < N; j++) {
-      const bHi = Math.floor(hi[j]), bLo = Math.ceil(lo[j]);
-      if (v[j] < bLo) { v[j] = bLo; fb++; }
-      else if (v[j] > bHi) { v[j] = bHi; fb++; }
+    if (!ticks) {
+      // 最終手段: 従来の整数秒丸め（前進補正）
+      const t2 = v.map((x) => Math.round(x));
+      for (let j = 1; j < N; j++) {
+        const needMin = (j % 2 === 1) ? vmin[j >> 1] : DWELL_MIN;
+        const need = t2[j - 1] + Math.max(1, Math.ceil(needMin - 1e-9));
+        if (t2[j] < need) { t2[j] = need; res.fallback++; }
+      }
+      for (let j = 0; j < N; j++) {
+        const bHi = Math.floor(hi[j]), bLo = Math.ceil(lo[j]);
+        if (t2[j] < bLo) { t2[j] = bLo; res.fallback++; }
+        else if (t2[j] > bHi) { t2[j] = bHi; res.fallback++; }
+      }
+      ticks = t2;
     }
-    res.fallback = fb;
+    for (let j = 0; j < N; j++) v[j] = ticks[j];
 
     for (let k = 0; k < m; k++) {
       const i = stopIdx[k];
@@ -494,9 +561,34 @@
     }
   }
 
+  // v6: 画面上部は「乗務区」表記（路線名の羅列をやめる）。
+  // 実際の名鉄の乗務員区所（乗務区／運輸区）への路線別マッピング。
+  // 出典: 日本語版Wikipedia「名古屋鉄道」乗務員区所、名古屋鉄道 採用サイト「鉄道エキスパート職コース」、
+  //       名古屋鉄道ニュースリリース 2023-08-10「運転士用タブレット端末の使用開始について」（導入線区: 全線（築港線を除く））。
+  // 直通列車は始発側（line chain の先頭路線）の乗務区を表示する。
+  const DEPOT_BY_LINE = {
+    NH: '名古屋乗務区', TK: '名古屋乗務区', TB: '名古屋乗務区', BS: '名古屋乗務区', TH: '名古屋乗務区',
+    TA: '神宮前乗務区',
+    IY: '犬山乗務区', HM: '犬山乗務区', KM: '犬山乗務区',
+    GN: '知立乗務区', MY: '知立乗務区', MU: '知立乗務区', TT: '知立乗務区',
+    ST: '瀬戸運輸区',
+    CH: '金山幹事駅',   // 築港線はワンマン運転を金山幹事駅係員が担当（運転士用タブレットの対象外）
+  };
+  function depotLabel(t) {
+    if (!t) return '名鉄時刻表';
+    const lc = (t.lc && t.lc.length) ? t.lc : [t.l];
+    for (const c of lc) { if (DEPOT_BY_LINE[c]) return DEPOT_BY_LINE[c]; }
+    return LINE_SHORT[lc[0]] || '名鉄時刻表';
+  }
   function renderTitle() {
-    $('titleLine').textContent = S.train ? lineTitle(S.train) : '名鉄時刻表';
+    const t = S.train;
+    $('titleLine').textContent = t ? depotLabel(t) : '名鉄時刻表';
     $('titleDay').textContent = dayLabel(S.day);
+    const btn = $('btnDayTitle');
+    if (btn) {
+      btn.title = t ? `${lineTitle(t)}（${dayLabel(S.day)}）` : '';
+      btn.setAttribute('aria-label', `${t ? depotLabel(t) : '名鉄時刻表'}（${dayLabel(S.day)}） タップでダイヤ切替`);
+    }
   }
 
   function renderHeader() {
@@ -1394,7 +1486,8 @@
       </div>
       <h4>データの注意点</h4>
       <ul>
-        <li>公式PDFは<b>秒を切り捨てて</b>掲載しているため、分（HH:MM）はPDFの記載どおりです。時刻の右に小さく表示する<b>「:SS」は、駅間の営業キロ（全15路線・${(S.dist && S.dist.audit && S.dist.audit.uniquePairs) || 307}区間）と路線最高速度・加減速性能（加速2.8・減速3.8 km/h/s）から走行曲線を計算した推定値</b>です（⋮メニュー「秒表示（推定）」でON/OFF切替、既定ON）。</li>
+        <li>公式PDFは<b>秒を切り捨てて</b>掲載しているため、分（HH:MM）はPDFの記載どおりです。時刻の右に小さく表示する<b>「:SS」は、駅間の営業キロ（全15路線・${(S.dist && S.dist.audit && S.dist.audit.uniquePairs) || 307}区間）と路線最高速度・加減速性能（加速2.8・減速3.8 km/h/s）から走行曲線を計算した推定値</b>で、実物の運転時刻表（スタフ）と同じ<b>15秒単位（:00 / :15 / :30 / :45）に四捨五入</b>しています（⋮メニュー「秒表示（推定）」でON/OFF切替、既定ON）。</li>
+        <li>画面上部の「名古屋乗務区」「神宮前乗務区」などの表記は、列車の始発路線から割り当てた名鉄の乗務員区所（乗務区）の目安です。名古屋乗務区＝名古屋本線・豊川線・津島線・尾西線・竹鼻線・羽島線／神宮前乗務区＝常滑線・空港線・河和線・知多新線／犬山乗務区＝犬山線・各務原線・広見線・小牧線・地下鉄上飯田線／知立乗務区＝三河線・豊田線・西尾線・蒲郡線／瀬戸運輸区＝瀬戸線。公式PDFには乗務区の記載がないため、本線直通列車は始発側の乗務区を表示します（タップすると路線名を表示）。築港線（大江〜東名古屋港）はワンマン運転を金山幹事駅係員が担当しており、運転士用タブレットの導入線区（全線ただし築港線を除く）に含まれないため「金山幹事駅」と表示しています。</li>
         <li>営業キロは日本語版Wikipedia 各路線記事「駅一覧」の駅間キロ・営業キロ（名古屋鉄道公式の路線データに基づく）、最高速度は同「路線諸元」の値です。推定値は参考値であり、公式の秒時刻ではありません。</li>
         <li>⋮メニュー「走行シミュレート（テスト）」で、発車10秒前や途中駅到着70秒前などに飛ばして、走行地点の自動移動・停車確認画面・秒表示をテストできます。</li>
         <li>公式PDFで着・発の両方の記載がある駅はその時刻を表示し、着時刻がない中間駅は省略せず、<b>発車時刻と同じ分（HH:MM）</b>を着欄に表示しています（秒は推定）。公式PDFで発時刻がない中間駅も同様に着時刻と同じ分を発欄に表示します。始発駅の着欄は空欄、終着駅の発欄は空欄です。</li>
