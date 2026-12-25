@@ -43,12 +43,18 @@
     days: {},          // day -> {list, byNo, types}
     day: 'weekday',
     train: null,
-    settings: { day: 'weekday', brightness: 100, showPass: false, colored: false, mark: 'M', last: {} },
+    settings: { day: 'weekday', brightness: 100, showPass: false, colored: true, colorV: 2, mark: 'M', last: {} },
     edits: {},
     running: false,
     listDay: 'weekday',
     listLimit: 120,
+    confirmed: {},     // trainKey -> Set(stopKey) 停車確認済み（このセッション内）
+    alert: null,       // { stop, mode: 'auto' | 'test' }
   };
+
+  // 停車確認アラート: 到着（着がなければ発車）の何秒前から、何秒後までを接近とみなすか
+  const STOP_ALERT_BEFORE_SEC = 60;
+  const STOP_ALERT_AFTER_SEC = 15;
 
   // ------------------------------------------------------------------ storage
   function loadSettings() {
@@ -58,6 +64,15 @@
         const o = JSON.parse(raw);
         S.settings = Object.assign(S.settings, o);
         if (!S.settings.last || typeof S.settings.last !== 'object') S.settings.last = {};
+        // 種別の色分けはデフォルトON。旧設定（colored:false の初期値）は引き継がず、
+        // 新方式（colorV:2）で明示的にOFFにした場合だけOFFを維持する。
+        if (o.colorV !== 2) {
+          S.settings.colored = true;
+          S.settings.colorV = 2;
+          saveSettings();
+        } else {
+          S.settings.colored = !!o.colored;
+        }
       }
     } catch (e) { /* ignore */ }
   }
@@ -129,6 +144,7 @@
     S.settings.last[day] = trainKey(day, S.train);
     saveSettings();
     loadEdits(trainKey(day, S.train));
+    hideStopAlert();
     closeAllOverlays();
     renderAll();
     if (!opts.silent) scrollGridTop();
@@ -214,8 +230,28 @@
     $('tsukoBadge').setAttribute('aria-pressed', String(tsukoOn));
     $('btnMark').classList.toggle('empty', !mark);
 
-    // optional type colouring
+    // optional type colouring (ON by default; toggle in ⋮ menu)
     $('app').classList.toggle('colored', !!S.settings.colored);
+
+    // 発・着駅名が欄からはみ出さないよう、収まらない場合だけ文字サイズを自動調整
+    fitNames();
+  }
+
+  // 1行のテキストを要素の幅に収まるまで段階的に縮小する（幅が足りていればCSSのまま）
+  function fitTextWidth(el, minPx) {
+    if (!el) return;
+    el.style.fontSize = '';
+    let size = parseFloat(getComputedStyle(el).fontSize) || 16;
+    const min = minPx || 11;
+    let guard = 0;
+    while (el.scrollWidth > el.clientWidth + 0.5 && size > min && guard++ < 90) {
+      size -= 0.5;
+      el.style.fontSize = size.toFixed(1) + 'px';
+    }
+  }
+  function fitNames() {
+    fitTextWidth($('origName'), 11);
+    fitTextWidth($('destName'), 11);
   }
 
   function renderGrid() {
@@ -225,9 +261,14 @@
     if (!t) return;
     const showPass = !!S.settings.showPass;
     const st = t.st;
-    // last timed index for terminal handling
-    let lastTimed = -1;
-    st.forEach((s, i) => { if (s[1] >= 0 || s[2] >= 0) lastTimed = i; });
+    // first / last timed (stopping) index
+    let firstTimed = -1, lastTimed = -1;
+    st.forEach((s, i) => {
+      if (s[1] >= 0 || s[2] >= 0) {
+        if (firstTimed < 0) firstTimed = i;
+        lastTimed = i;
+      }
+    });
 
     const rows = [];
     st.forEach((s, i) => {
@@ -252,7 +293,7 @@
       const name = S.stations[st[r.i][0]] || '';
       if (!r.isPass) {
         tr.classList.add('timrow');
-        if (r.i === rows[0].i) tr.classList.add('origrow');
+        if (r.i === firstTimed) tr.classList.add('origrow');
         if (r.i === lastTimed) tr.classList.add('destrow');
       } else {
         tr.classList.add('passrow');
@@ -274,15 +315,16 @@
         tdSym.textContent = 'レ';
         tdSym.title = '通過';
       } else {
-        if (r.a >= 0) {
-          tdA.textContent = fmtMin(r.a);
-        } else if (r.d >= 0 && r.i !== rows[0].i) {
-          tdA.textContent = '〃';
-          tdA.classList.add('ditto');
-          tdA.title = '公式PDFに着時刻の記載なし（発時刻のみ掲載）';
-        }
-        if (r.d >= 0) {
-          tdD.textContent = fmtMin(r.d);
+        // 「〃」での省略は行わない。
+        // 始発駅: 着は空欄・発を表示 / 終着駅: 着を表示・発は空欄 /
+        // 中間駅: 公式PDFに片方しか無い場合も、同じ HH:MM を着・発の両方に表示する。
+        const isFirst = r.i === firstTimed;
+        const isLast = r.i === lastTimed;
+        const timeVal = (r.a >= 0 ? r.a : r.d);
+        if (!isFirst && timeVal >= 0) tdA.textContent = fmtMin(timeVal);
+        if (!isLast) {
+          const depVal = (r.d >= 0 ? r.d : r.a);
+          if (depVal >= 0) tdD.textContent = fmtMin(depVal);
         }
         if (r.a >= 0 && r.d >= 0 && (r.d - r.a) >= 2) {
           tdSym.innerHTML = '<span class="wait">⊗</span>';
@@ -365,7 +407,10 @@
     $('hHand').setAttribute('transform', `rotate(${(hr * 30).toFixed(2)} 50 50)`);
     $('mHand').setAttribute('transform', `rotate(${(min * 6).toFixed(2)} 50 50)`);
     $('sHand').setAttribute('transform', `rotate(${(sec * 6).toFixed(2)} 50 50)`);
-    if (S.running) updateRunningHighlight(now);
+    if (S.running) {
+      updateRunningHighlight(now);
+      checkStopAlert(now);
+    }
   }
 
   function nowMinutes(now) {
@@ -400,6 +445,127 @@
     const tt = st[nextIdx][2] >= 0 ? st[nextIdx][2] : st[nextIdx][1];
     ns.hidden = false;
     ns.textContent = `▲ 次の停車駅: ${name} ${fmtMin(tt)}`;
+  }
+
+  // ------------------------------------------------------------------ stop confirmation alert
+  // 停車駅の一覧（通過駅を除く）。各駅に表示用の着時刻（arr）・発時刻（dep）と始発/終着フラグを持たせる。
+  // 公式PDFは始発駅に発時刻だけ、終着駅に着時刻だけ（データ上は dep 側）を持つことがあるため補正する。
+  function stopList(t) {
+    const stops = [];
+    t.st.forEach((s, i) => {
+      if (s[1] < 0 && s[2] < 0) return;
+      stops.push({ i, name: S.stations[s[0]] || '', a: s[1], d: s[2] });
+    });
+    stops.forEach((s, k) => {
+      s.first = k === 0;
+      s.last = k === stops.length - 1;
+      s.arr = s.first ? null : (s.a >= 0 ? s.a : (s.d >= 0 ? s.d : null));
+      s.dep = s.last ? null : (s.d >= 0 ? s.d : (s.a >= 0 ? s.a : null));
+    });
+    return stops;
+  }
+
+  function stopKey(s) { return `${s.i}:${s.a}:${s.d}`; }
+
+  function stopTimeSec(s) {
+    const m = s.arr != null ? s.arr : s.dep;
+    return m == null ? null : m * 60;
+  }
+  // 接近とみなす時間帯の終わり（秒）: 到着+15秒。停車時間（着→発）がある駅は発車時刻まで待てる。
+  function stopWindowEndSec(s, tSec) {
+    const depSec = s.dep != null ? s.dep * 60 : tSec;
+    return Math.max(tSec + STOP_ALERT_AFTER_SEC, depSec);
+  }
+
+  function confirmedSet() {
+    if (!S.train) return new Set();
+    const k = trainKey(S.day, S.train);
+    if (!S.confirmed[k]) S.confirmed[k] = new Set();
+    return S.confirmed[k];
+  }
+
+  function showStopAlert(stop, mode) {
+    if (!S.train || !stop) return;
+    S.alert = { stop, mode };
+    const cars = ($('carNum').value || '').trim() || '4';
+    $('saCars').textContent = cars;
+    const nm = shortName(stop.name);
+    $('saStation').textContent = `${nm}停車`;
+    $('saStation').title = stop.name;
+    $('saArr').textContent = stop.arr != null ? fmtMin(stop.arr) : '—';
+    $('saDep').textContent = stop.dep != null ? fmtMin(stop.dep) : '—';
+    $('saDep').title = stop.dep != null ? `${fmtMin(stop.dep)}発` : '終着（発時刻なし）';
+    $('saArr').title = stop.arr != null ? `${fmtMin(stop.arr)}着` : '始発（着時刻なし）';
+    // 右パネルの走行地点にも接近駅名を表示（手入力があれば尊重）
+    if (!S.edits.run || S.edits.runAuto) {
+      S.edits.run = nm;
+      S.edits.runAuto = true;
+      saveEdits();
+      $('fRun').value = nm;
+    }
+    $('stopAlert').hidden = false;
+    document.querySelector('.left').classList.add('alerting');
+    fitTextWidth($('saStation'), 16);
+    if (S.running) updateRunningHighlight(new Date());
+    try { $('stopAlert').scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ }
+  }
+
+  function hideStopAlert() {
+    S.alert = null;
+    const el = $('stopAlert');
+    if (el) el.hidden = true;
+    const left = document.querySelector('.left');
+    if (left) left.classList.remove('alerting');
+  }
+
+  function confirmStopAlert() {
+    const a = S.alert;
+    if (a && a.mode === 'auto' && S.train) confirmedSet().add(stopKey(a.stop));
+    hideStopAlert();
+    if (S.running) updateRunningHighlight(new Date());
+  }
+
+  // 乗務中: 現在時刻が未確認の停車駅の接近時間帯に入っていたら自動で停車確認画面を出す
+  function checkStopAlert(now) {
+    if (!S.running || !S.train || S.alert) return;
+    const curSec = nowMinutes(now || new Date()) * 60;
+    const conf = confirmedSet();
+    const stops = stopList(S.train);
+    for (const s of stops) {
+      const tSec = stopTimeSec(s);
+      if (tSec == null) continue;
+      if (conf.has(stopKey(s))) continue;
+      const start = tSec - STOP_ALERT_BEFORE_SEC;
+      const end = stopWindowEndSec(s, tSec);
+      if (curSec >= start && curSec <= end) { showStopAlert(s, 'auto'); return; }
+      if (curSec < start) return;   // これより先の駅はまだ先
+    }
+  }
+
+  // ⋮ メニューの「停車確認画面テスト」: 時計に関係なく停車確認画面をプレビューする
+  function openStopAlertTest() {
+    if (!S.train) return;
+    const stops = stopList(S.train);
+    if (!stops.length) return;
+    const curSec = nowMinutes(new Date()) * 60;
+    const conf = confirmedSet();
+    let pick = null;
+    if (S.running) {
+      // 乗務中なら、本来出るはずの「次の停車駅」
+      for (const s of stops) {
+        const tSec = stopTimeSec(s);
+        if (tSec == null || conf.has(stopKey(s))) continue;
+        if (stopWindowEndSec(s, tSec) >= curSec) { pick = s; break; }
+      }
+    } else {
+      // 非乗務中は、現在時刻以降の最初の中間停車駅（着・発の両方がある駅）
+      pick = stops.find((s) => s.arr != null && s.dep != null && stopTimeSec(s) >= curSec) || null;
+    }
+    if (!pick) {
+      // 全駅が過ぎている場合は運行後半（約3/4地点）の代表駅をプレビュー
+      pick = stops[Math.min(stops.length - 2, Math.max(1, Math.round((stops.length - 1) * 0.75)))] || stops[0];
+    }
+    showStopAlert(pick, 'test');
   }
 
   // ------------------------------------------------------------------ day switching
@@ -649,7 +815,7 @@
       <h4>データの注意点</h4>
       <ul>
         <li>公式PDFは<b>秒を切り捨てて</b>掲載しているため、このアプリでも秒は表示しません（HH:MM表示）。</li>
-        <li>公式PDFで着・発が分かれる駅のみ着時刻を掲載しています。着欄の「〃」は<b>発時刻のみ掲載</b>（着時刻の個別記載なし）の駅です。始発駅の着欄は空欄、終着駅の発欄は空欄です。</li>
+        <li>公式PDFで着・発の両方の記載がある駅はその時刻を表示し、着時刻がない中間駅は省略せず、<b>発車時刻と同じ分（HH:MM）</b>を着欄に表示しています（秒単位はPDF非掲載）。公式PDFで発時刻がない中間駅も同様に着時刻と同じ分を発欄に表示します。始発駅の着欄は空欄、終着駅の発欄は空欄です。</li>
         <li>通過駅は「レ」、着と発の差が2分以上ある駅は「⊗」で表示します（⋮メニューで「通過駅も表示」に切替可）。</li>
         <li>複数路線にまたがる直通列車は、公式PDFの同一列車番号・同一時刻の区間を連結して1本の列車として表示しています（区間で種別が変わる列車は種別バーのツールチップに表示）。</li>
         <li>同じ列車番号が別路線に複数ある場合（例: 平日「980」は名古屋本線・三河線・尾西線に各1本）は、列車番号入力後に選択肢を表示します。</li>
@@ -699,8 +865,12 @@
     $('carNum').addEventListener('input', (e) => {
       e.target.value = e.target.value.replace(/[^0-9]/g, '').slice(0, 2);
       S.edits.cars = e.target.value; saveEdits();
+      if (!$('stopAlert').hidden) $('saCars').textContent = e.target.value || '4';
     });
-    $('carNum').addEventListener('blur', () => { if (!S.edits.cars) { $('carNum').value = '4'; S.edits.cars = '4'; saveEdits(); } });
+    $('carNum').addEventListener('blur', () => {
+      if (!S.edits.cars) { $('carNum').value = '4'; S.edits.cars = '4'; saveEdits(); }
+      if (!$('stopAlert').hidden) $('saCars').textContent = $('carNum').value || '4';
+    });
     $('tsukoBadge').addEventListener('click', () => {
       S.edits.tsuko = !(S.edits.tsuko !== false);
       saveEdits(); renderHeader();
@@ -711,6 +881,14 @@
     // side panel edits
     const bid = (id, key) => $(id).addEventListener('input', (e) => { S.edits[key] = e.target.value; saveEdits(); });
     bid('fRun', 'run'); bid('fCar', 'carNo'); bid('fSlow', 'slow'); bid('fNote', 'note');
+    $('fRun').addEventListener('input', () => { S.edits.runAuto = false; });
+
+    // 停車確認画面
+    $('saConfirm').addEventListener('click', confirmStopAlert);
+    window.addEventListener('resize', () => {
+      fitNames();
+      if (!$('stopAlert').hidden) fitTextWidth($('saStation'), 16);
+    });
     $('fCarBadge').addEventListener('click', () => {
       const cur = S.edits.carBadge != null ? S.edits.carBadge : '簡';
       const i = BADGE_CYCLE.indexOf(cur);
@@ -724,7 +902,7 @@
       $('btnStart').classList.toggle('active', S.running);
       $('btnStart').setAttribute('aria-pressed', String(S.running));
       $('btnStart').textContent = S.running ? '乗務中（タップで終了）' : '乗務開始';
-      if (S.running) { updateRunningHighlight(new Date()); toast('乗務開始: 現在時刻から次の停車駅を表示します'); }
+      if (S.running) { updateRunningHighlight(new Date()); checkStopAlert(new Date()); toast('乗務開始: 現在時刻から次の停車駅を表示します'); }
       else { $('nextStop').hidden = true; updateRunningHighlight(new Date()); }
     });
 
@@ -764,9 +942,10 @@
     $('mnuNum').addEventListener('click', () => { $('ovMenu').hidden = true; openNumberModal(); });
     $('mnuList').addEventListener('click', () => { $('ovMenu').hidden = true; openList(); });
     $('mnuColor').addEventListener('click', () => {
-      S.settings.colored = !S.settings.colored; saveSettings(); $('ovMenu').hidden = true;
+      S.settings.colored = !S.settings.colored; S.settings.colorV = 2; saveSettings(); $('ovMenu').hidden = true;
       renderAll(); toast(S.settings.colored ? '種別を色分け表示します' : '種別の色分けを解除しました');
     });
+    $('mnuStopTest').addEventListener('click', () => { $('ovMenu').hidden = true; openStopAlertTest(); });
     $('mnuInfo').addEventListener('click', () => { $('ovMenu').hidden = true; openInfo(); });
     $('mnuReset').addEventListener('click', () => {
       $('ovMenu').hidden = true;
@@ -840,6 +1019,13 @@
     setTrain(day, idx, { silent: true });
     tickClock();
     setInterval(tickClock, 250);
+    // Webフォント読み込み後にもう一度、駅名の自動縮小を整える
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        fitNames();
+        if (!$('stopAlert').hidden) fitTextWidth($('saStation'), 16);
+      }).catch(() => {});
+    }
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

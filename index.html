@@ -9,7 +9,10 @@
 <title>名鉄 運転士用スタフ風タイムテーブル</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="css/style.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&family=Noto+Sans+JP:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="css/style.css?v=2">
 </head>
 <body>
 <div id="app">
@@ -68,6 +71,19 @@
             <span id="trainNo">980</span><span class="retsu">列車</span>
           </button>
         </div>
+      </section>
+
+      <!-- approaching-stop confirmation screen (replaces the timetable grid while shown) -->
+      <section class="stop-alert" id="stopAlert" hidden role="dialog" aria-label="停車確認">
+        <div class="sa-head">
+          <div class="sa-cars"><span id="saCars">4</span><span class="sa-ryo">両</span></div>
+          <div class="sa-station" id="saStation">御油停車</div>
+        </div>
+        <div class="sa-times">
+          <div class="sa-trow"><span class="sa-lbl">着時刻</span><span class="sa-val" id="saArr">09:45</span></div>
+          <div class="sa-trow"><span class="sa-lbl">発時刻</span><span class="sa-val" id="saDep">09:45</span></div>
+        </div>
+        <button class="sa-confirm" id="saConfirm" type="button">停車確認</button>
       </section>
 
       <!-- timetable grid -->
@@ -181,6 +197,7 @@
       <button class="menu-item" id="mnuNum" type="button">列車番号を入力…</button>
       <button class="menu-item" id="mnuList" type="button">列車一覧をひらく</button>
       <button class="menu-item" id="mnuColor" type="button">種別の色分け</button>
+      <button class="menu-item" id="mnuStopTest" type="button">停車確認画面テスト</button>
       <button class="menu-item" id="mnuInfo" type="button">データ情報</button>
       <div class="menu-sep"></div>
       <button class="menu-item danger" id="mnuReset" type="button">この列車の入力内容をリセット</button>
@@ -212,6 +229,6 @@
 
   <div id="toast" class="toast" hidden></div>
 </div>
-<script src="js/app.js"></script>
+<script src="js/app.js?v=2"></script>
 </body>
 </html>
