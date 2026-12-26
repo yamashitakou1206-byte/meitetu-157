@@ -9,11 +9,11 @@
 <script>if (window.navigator.standalone === true) document.documentElement.classList.add('ios-standalone');</script>
 <title>名鉄 運転士用スタフ風タイムテーブル</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="manifest" href="manifest.webmanifest">
+<link rel="manifest" href="manifest.webmanifest?v=10">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=BIZ+UDPGothic:wght@400;700&family=Noto+Sans+JP:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="css/style.css?v=9">
+<link rel="stylesheet" href="css/style.css?v=10">
 </head>
 <body>
 <div id="app">
@@ -110,6 +110,7 @@
           <circle cx="50" cy="50" r="2.6" fill="#111"/>
         </svg>
         <div class="digi" id="digi">09 : 18 : 06</div>
+        <div class="early-cap" id="earlyCap" hidden></div>
         <div class="next-stop" id="nextStop" hidden></div>
       </div>
 
@@ -278,6 +279,6 @@
 
   <div id="toast" class="toast" hidden></div>
 </div>
-<script src="js/app.js?v=9"></script>
+<script src="js/app.js?v=10"></script>
 </body>
 </html>

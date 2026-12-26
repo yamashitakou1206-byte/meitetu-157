@@ -9,6 +9,10 @@
   const $ = (id) => document.getElementById(id);
   const SKEY = 'meitetsuStaff.v1.settings';
   const TKEY_PREFIX = 'meitetsuStaff.v1.train.';
+  // v10: データJSONのキャッシュ版。index.html の css/js の ?v=10 と同期させる。
+  // v9 では data/*.json を ?v= なしの force-cache で取得していたため、v8 時点の旧データ
+  // （河和行きが河和口止まり）が端末のHTTPキャッシュに残り続けていた。
+  const DATA_VER = 10;
 
   const DAY_LABEL = { weekday: '平日', holiday: '土・休日' };
   const LINE_SHORT = {
@@ -231,8 +235,11 @@
   }
 
   // ------------------------------------------------------------------ data
+  // v10: すべてのデータ取得に ?v=DATA_VER を付け、キャッシュは HTTP の再検証に任せる（no-cache）。
+  // 版を上げれば URL 自体が新しくなるので、旧版の JSON が端末に残っていても必ず新データを読む。
   async function fetchJSON(path) {
-    const r = await fetch(path, { cache: 'force-cache' });
+    const sep = path.includes('?') ? '&' : '?';
+    const r = await fetch(`${path}${sep}v=${DATA_VER}`, { cache: 'no-cache' });
     if (!r.ok) throw new Error(`${path}: ${r.status}`);
     return r.json();
   }
@@ -967,42 +974,58 @@
       if (on) { r.setAttribute('aria-current', 'true'); target = r; } else r.removeAttribute('aria-current');
     });
     if (scroll && target) scrollRowToUpperArea(target);
-    updateEarlyBlink();
+    updateEarlyLight();
   }
 
-  // ------------------------------------------------------------------ v9: 発車時刻30秒以上前の赤点滅
-  // 参考動画（X @dedeiu_yoshi 1884617720064524502「名鉄タブレット時刻表 発車時刻30秒以上前に
-  // 次駅に合わせると時刻が赤く点滅する」）。乗務開始中または走行シミュレート中に停車駅行を選び、
-  // その駅の発車時刻まで30秒以上あるとき（rem >= 30）、右パネルの時計枠（.clock-box）を
-  // ピンク赤で点滅（CSS early-blink）させ、選んだ行をコーラル色（tr.selrow.early）にする。
-  // 30秒を切るか、乗務開始・シミュレート外では通常の白い時計枠・黄橙の選択行に戻る。
-  const EARLY_BLINK_SEC = 30;
+  // ------------------------------------------------------------------ v10: 発車時刻30秒前〜発車時刻の点灯
+  // ユーザー要望: 「次に合わせたらずっと点滅するのではなく発車時刻30秒前に次駅に合わせると点灯するように
+  // してほしいのと 発車時刻になったら点灯を終了するようにしてほしい」
+  // 乗務開始中または走行シミュレート中に停車駅行（次駅）を選んだとき、その1つ前の停車駅（これから発車する駅）
+  // の発車時刻までが 0 < 残り <= 30 秒の間だけ、右パネルの時計枠（.clock-box）をピンク赤で点灯
+  // （CSS early-light・点滅なしの静止光）し、選んだ行をコーラル色（tr.selrow.early）にする。
+  // 発車時刻になったら（残り <= 0）即座に消灯し、通常の白い時計枠・黄橙の選択行に戻る。
+  // 30秒より前（残り > 30）・乗務開始/シミュレート外・始発駅の行（1つ前の停車駅がない）は点灯しない。
+  const EARLY_LIGHT_SEC = 30;
   function fmtRemain(sec) {
     const s = Math.max(0, Math.floor(sec));
     return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
   }
-  function updateEarlyBlink(curSec) {
+  // 選択中の停車駅（次駅）と、その1つ前の停車駅（これから発車する駅）の発車時刻を返す。
+  function earlyLightTarget() {
+    const sel = S.edits.sel != null ? Number(S.edits.sel) : null;
+    if (sel == null || !S.train || !S.train.st || !S.train.st[sel]) return null;
+    const tl = tlEntry(sel);
+    if (!tl || !tl.stop) return null;          // 停車駅の行だけ（通過行・待避駅行は選択対象外）
+    const stops = stopList(S.train);
+    const k = stops.findIndex((s) => s.i === sel);
+    if (k < 1) return null;                      // 始発駅の行は1つ前の停車駅がないので対象外
+    const prev = stops[k - 1];
+    const prevDep = prev.depSec != null ? prev.depSec : prev.arrSec;
+    if (prevDep == null) return null;
+    return { sel, prevName: prev.name, prevDep };
+  }
+  function updateEarlyLight(curSec) {
     if (curSec == null) curSec = activeSec();
     const box = document.querySelector('.clock-box');
-    const sel = S.edits.sel != null ? Number(S.edits.sel) : null;
-    let st = null;
-    if (sel != null && S.train && S.train.st && S.train.st[sel]) {
-      const tl = tlEntry(sel);
-      // 停車駅で、発車時刻がある駅（終着駅は発時刻なし＝対象外）
-      if (tl && tl.stop && tl.depSec != null) st = { sel, depSec: tl.depSec, rem: tl.depSec - curSec };
-    }
-    const on = !!(st && (S.running || S.sim.active) && st.rem >= EARLY_BLINK_SEC);
+    const cap = $('earlyCap');
+    const t = earlyLightTarget();
+    const rem = t ? (t.prevDep - curSec) : null;
+    const on = !!(t && rem != null && (S.running || S.sim.active) && rem > 0 && rem <= EARLY_LIGHT_SEC);
+    const tip = on ? `発車まで残り ${fmtRemain(rem)}（${shortName(t.prevName)}発・発車時刻30秒前に点灯）` : '';
     if (box) {
-      box.classList.toggle('early-blink', on);
-      if (on) box.title = `発車まで残り ${fmtRemain(st.rem)}（30秒以上前のため点滅）`;
-      else box.removeAttribute('title');
+      box.classList.toggle('early-light', on);
+      if (on) box.title = tip; else box.removeAttribute('title');
+    }
+    if (cap) {
+      cap.hidden = !on;
+      cap.textContent = on ? `▲ 発車まで残り ${fmtRemain(rem)}（${shortName(t.prevName)}発）` : '';
     }
     document.querySelectorAll('#ttGrid tr[data-idx]').forEach((r) => {
-      const isSel = !!st && Number(r.dataset.idx) === st.sel;
+      const isSel = !!t && Number(r.dataset.idx) === t.sel;
       r.classList.toggle('early', !!(on && isSel));
       if (isSel && on) {
         if (r.dataset.earlyTitle == null) r.dataset.earlyTitle = r.title || '';
-        r.title = `発車まで残り ${fmtRemain(st.rem)}（30秒以上前のため点滅）`;
+        r.title = tip;
       } else if (isSel && r.dataset.earlyTitle != null) {
         r.title = r.dataset.earlyTitle || 'タップで停車駅を選択（進段）';
         delete r.dataset.earlyTitle;
@@ -1150,7 +1173,7 @@
       updateLivePosition(cur);
     }
     updateSimUI(cur);
-    updateEarlyBlink(cur);
+    updateEarlyLight(cur);
   }
 
   function updateRunningHighlight(curSec) {
@@ -1731,7 +1754,8 @@
         <li>通過駅のうち<b>待避設備のある駅（待避駅）</b>を通過するときは、停車駅の間に小さい駅名で<b>通過時刻</b>だけを表示します（着欄・記号欄は空欄、発欄に15秒刻みの推定通過時刻）。対象は ${(S.overtakes && S.overtakes.loopStations) ? S.overtakes.loopStations.length : 22} 駅: ${(S.overtakes && S.overtakes.loopStations) ? S.overtakes.loopStations.join('・') : ''}（日本語版Wikipedia各駅記事の待避線・待避型ホームによる。2026-03-14改正時点）。⋮メニュー「待避通過時刻を表示」でON/OFF切替（既定ON）。通過時刻は距離・速度計算による推定値を15秒刻みに切り捨てた参考値で、公式時刻ではありません。同じ方向の列車が実際に待避している場合は行のツールチップに「◯◯列車の待避あり」と表示します（注: 2026-03-14平日の872F（新鵜沼→空港）は参考写真と同じく聚楽園 08:31・西ノ口 08:59 通過として表示されますが、現行ダイヤではこの時刻に同方向の待車はいません）。</li>
         <li>乗務区が変わるタイミング（ほぼ全ての列車で乗務員が交代する<b>神宮前</b>、犬山線と地下鉄鶴舞線・豊田線を直通する列車の<b>上小田井</b>）では、その駅の行の直後に<b>「外・名本」「外・常滑」「外・犬山」「外・鶴舞」</b>のような区切り行（外＝この先は別の乗務区・別の乗務の担当）を入れ、それ以降の行を<b>灰色（網掛け）</b>で表示します。参考写真（名古屋乗務区 745列車 豊川稲荷→弥富）の「神宮前の下に 外・名本、金山から灰色」と同じ表記です（公式データに乗務区の記載がないため、神宮前での乗務員交代と路線の乗務区割当による推定です。神宮前乗務区が本線から乗務する金山・名鉄名古屋・栄生始発の常滑線列車と、金山・名鉄名古屋・栄生で終わる常滑線直通列車は神宮前で区切りません）。<b>灰色表示の行（または区切り行）をタップすると、その区切りの灰色を解除して通常表示に戻ります</b>（列車ごとにこの端末に保存。⋮メニュー「この列車の入力内容をリセット」で灰色表示に戻ります）。</li>
         <li>列車種別が途中で変わる列車（公式PDFの注記「神宮前から準急」「太田川から急行」「名古屋から急行」「須ケ口から普通」など）は、変更駅の行の直後に<b>「神宮から準急」「太田から急行」「名古から急行」「須口から普通」</b>のような<b>種別変更枠</b>を、新しい種別の色・フォントで表示します（普通=黒地白文字、準急=緑、急行=青、快急=水色、特急=赤、快特=白地赤文字、μＳ=黒地黄文字。画面上部の種別バーと同じ配色）。</li>
-        <li><b>発車時刻30秒以上前の赤点滅（v9）</b>: 乗務開始中または走行シミュレート中に停車駅の行を選ぶと、その駅の発車時刻まで30秒以上ある間は<b>右パネルの時計枠（アナログ時計＋デジタル時刻）がピンク赤に点滅</b>し、選んだ行がコーラル色（赤橙）になります。発車まで30秒を切ると通常の白い時計枠・黄橙の選択行に戻ります（参考動画 X @dedeiu_yoshi「名鉄タブレット時刻表 発車時刻30秒以上前に次駅に合わせると時刻が赤く点滅する」と同じ挙動。乗務開始・シミュレート外で行を選んでも点滅しません。終着駅の行は発車時刻がないため対象外）。</li>
+        <li><b>発車時刻30秒前の点灯（v10）</b>: 乗務開始中または走行シミュレート中に、時刻表で次の停車駅の行を選ぶと、その1つ上の停車駅（これから発車する駅）の<b>発車時刻の30秒前から発車時刻まで</b>、<b>右パネルの時計枠（アナログ時計＋デジタル時刻）がピンク赤に点灯</b>し（点滅せず静止した光）、選んだ行がコーラル色（赤橙）になります。下に「▲ 発車まで残り 00:25（金山発）」のような残り秒数を表示します。<b>発車時刻になると消灯</b>し、通常の白い時計枠・黄橙の選択行に戻ります。発車まで30秒より前は点灯しません（v9 の「30秒以上前から常に点滅」は廃止）。乗務開始・シミュレート外で行を選んでも点灯しません。始発駅の行（1つ上の停車駅がない）は対象外です。</li>
+        <li><b>データの更新（v10）</b>: 時刻表データ（data/*.json）は版番号 <code>?v=10</code> を付けて読み込むようにし、古いデータが端末のキャッシュに残って「河和行きが河和口止まり」と表示され続ける問題を解消しました（v9 で河和までの停車駅・終着を修正済み）。</li>
         <li>複数路線にまたがる直通列車は、公式PDFの同一列車番号・同一時刻の区間を連結して1本の列車として表示しています（区間で種別が変わる列車は種別バーのツールチップに表示）。</li>
         <li>同じ列車番号が別路線に複数ある場合（例: 平日「980」は名古屋本線・三河線・尾西線に各1本）は、列車番号入力後に選択肢を表示します。</li>
         <li>知多新線の「富貴→内海」区間の単独列車は公式PDFに種別欄がないため<b>普通</b>として扱っています。</li>
@@ -1840,7 +1864,7 @@
       const cur = activeSec();
       if (S.running) { updateRunningHighlight(cur); checkStopAlert(cur); updateLivePosition(cur); toast('乗務開始: 現在時刻から次の停車駅を表示します'); }
       else { $('nextStop').hidden = true; updateRunningHighlight(cur); }
-      updateEarlyBlink(cur);
+      updateEarlyLight(cur);
     });
 
     // timetable grid: 停車駅の行をタップで選択（進段）。
@@ -2015,10 +2039,18 @@
     try { d = await loadDay(day); } catch (e) { day = 'weekday'; d = await loadDay(day); }
 
     // restore last train for this day, else default (平日 980 名古屋本線 = 参考写真の列車)
+    // v10: データ修正（例: 河和口→河和）で行先が変わった旧キーは、列車番号・始発・始発時刻・路線が
+    // 同じ列車に読み替えて復元する（v8 時代に最後に開いた列車をそのまま引き継ぐ）。
     let idx = -1;
     const lastKey = S.settings.last[day];
     if (lastKey) {
       idx = d.list.findIndex((t) => trainKey(day, t) === lastKey);
+      if (idx < 0) {
+        const p = String(lastKey).split(':');
+        if (p.length === 6) {
+          idx = d.list.findIndex((t) => `${t.no || 'sub'}:${t.o}:${t.f}:${t.l}` === `${p[1]}:${p[2]}:${p[4]}:${p[5]}`);
+        }
+      }
     }
     if (idx < 0) {
       const def = findDefaultTrain(d);
