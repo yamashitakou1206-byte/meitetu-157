@@ -236,7 +236,9 @@ button { cursor: pointer; }
 .grid { border-collapse: collapse; table-layout: fixed; width: 81.5%; }
 .grid td {
   border: 1px solid #222326;
-  padding: 0 4px; height: clamp(22px, 4.10vh, 48.4px);
+  /* v18: 行の高さ 48.4px（4.10vh）→ 40px（3.39vh）。小さくした駅名・時刻に合わせて枠も低くし、
+     空罫線行（fillGridRows）は新しい行高で画面下端まで埋める。 */
+  padding: 0 4px; height: clamp(22px, 3.39vh, 40px);
   line-height: 1.05;
   white-space: nowrap; overflow: hidden;
   /* v15: 通常行は純白 #ffffff、灰色行は #d4d6d8（差 43）。
@@ -244,13 +246,15 @@ button { cursor: pointer; }
      （filter: brightness で 255 に飽和して灰色が白く飛ばないように）。未設定時は上の既定色。 */
   background: var(--row-bg, #ffffff);
 }
-/* v17: 実機写真 IMG_1405 の見た目に合わせ、駅名 28px・時刻 30px（秒 .55em）へ縮小。
+/* v18: ユーザー要望「種別や両数の表示は大丈夫ですが 時刻や停車駅の表記がまだ大きいのでもっと小さくしてください」
+   を受け、時刻表の駅名・時刻だけをさらに約 25% 縮小（v17 → v18: 駅名 28 → 21px・時刻 30 → 23px・秒 16.5 → 12.65px）。
+   種別バー（普通/特急・M・両数・通告）・右パネル・列比率は v17 のまま。
    実機 iPad の Hiragino Sans は Noto Sans JP より数字が約 16〜24% 広いので、
    その幅でも着時刻・発時刻のセルに余白を残して収まるサイズにしている（はみ出し・切れ 0）。 */
-.grid td.st { font-size: clamp(11px, 2.37vh, 28px); padding-left: 4px; padding-right: 2px; text-align: left; }
+.grid td.st { font-size: clamp(11px, 1.78vh, 21px); padding-left: 4px; padding-right: 2px; text-align: left; }
 .grid td.tm {
   text-align: right; font-variant-numeric: tabular-nums;
-  font-size: clamp(12px, 2.54vh, 30px); font-weight: 500; letter-spacing: -0.01em;
+  font-size: clamp(12px, 1.95vh, 23px); font-weight: 500; letter-spacing: -0.01em;
   padding-left: 3px; padding-right: 6px;
 }
 /* v12: 実機タブレット（参考写真 IMG_1086 の「09:19 ⁴⁰」）と同じく、秒はコロンなしの2桁を右肩に小さく表示する。
@@ -260,7 +264,7 @@ button { cursor: pointer; }
   position: relative; top: -.38em; letter-spacing: 0; line-height: 1;
   font-variant-numeric: tabular-nums;
 }
-.grid td.sym { text-align: center; font-size: clamp(9px, 1.5vh, 18px); color: #222; padding: 0; }
+.grid td.sym { text-align: center; font-size: clamp(9px, 1.19vh, 14px); color: #222; padding: 0; }  /* v18: 18 → 14px */
 .grid td.tm.empty { color: transparent; }
 .grid tr.passrow td { color: #85888c; }
 .grid tr.passrow td.tm { color: #85888c; font-weight: 500; }
@@ -268,7 +272,8 @@ button { cursor: pointer; }
    駅名は小さめ・薄め、着欄と記号欄は空欄、発欄の時刻は通常の時刻と同じ濃さ・大きさで表示する。 */
 .grid tr.passrow.hikae td { color: var(--ink); }
 .grid tr.passrow.hikae td.st {
-  font-size: clamp(8.5px, 1.05vh, 10px); font-weight: 400; color: #6b6f74;
+  /* v18: 待避駅の小さい駅名 10 → 9.5px（はっきり読める大きさは維持） */
+  font-size: clamp(8.5px, 0.81vh, 9.5px); font-weight: 400; color: #6b6f74;
   padding-left: 5px;
 }
 .grid tr.passrow.hikae td.tm { color: var(--ink); font-weight: 500; }
@@ -314,7 +319,8 @@ button { cursor: pointer; }
 /* ---------------- v8/v13: 乗務区切替の灰色表示 ---------------- */
 .grid tr.secrow { -webkit-user-select: none; user-select: none; }
 .grid tr.secrow td {
-  height: clamp(23px, 4.0vh, 48px);
+  /* v18: 種別変更枠の行高 48 → 39px（通常行 40px に比例） */
+  height: clamp(22px, 3.31vh, 39px);
   text-align: center; vertical-align: middle;
   padding: 0 4px; letter-spacing: .08em; white-space: nowrap; overflow: hidden;
 }
@@ -329,7 +335,8 @@ button { cursor: pointer; }
 .grid tr.outside-gray:active td { background: var(--gray-active, #c5c8cb); }
 /* v8: 種別変更枠（{駅}から{新種別}）— v2 の種別色分けと同じ 7 色・太字（v12: Hiragino Sans） */
 .grid tr.sec-typechg td {
-  font-size: clamp(13px, 2.25vh, 26.5px); font-weight: 700; letter-spacing: .06em;
+  /* v18: 種別変更枠の文字 26.5 → 20.5px */
+  font-size: clamp(13px, 1.74vh, 20.5px); font-weight: 700; letter-spacing: .06em;
   border-top: 1.5px solid #1f2022; border-bottom: 1.5px solid #1f2022;
   background: #1a1a1a; color: #fff;
 }
