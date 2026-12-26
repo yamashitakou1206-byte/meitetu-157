@@ -254,15 +254,24 @@ button { cursor: pointer; }
 .grid tr.selrow td.tm { font-weight: 600; }
 .grid tr.selrow td.sym { color: #111 !important; }
 .grid tr.selrow td .wait { color: #111; }
-/* v10: 発車時刻30秒前〜発車時刻の点灯（v9 の「30秒以上前から常に点滅」を廃止）。
+/* v11: 発車時刻30秒前〜発車時刻の赤点滅（v10 の 30秒前〜発車時刻ウィンドウはそのまま、点灯を v9 と同じ点滅に戻す）。
    乗務開始中／走行シミュレート中に次の停車駅の行を選んだとき、その1つ上の停車駅（これから発車する駅）の
    発車時刻まで 0 < 残り <= 30 秒の間だけ、右パネルの時計枠（アナログ時計＋デジタル HH:MM:SS の背景）を
-   ピンク赤で点灯（点滅なしの静止した光）し、選んだ行をコーラル（赤橙）にする。
-   発車時刻（残り 0 秒）になったら消灯し、通常の白い時計枠・黄橙の選択行に戻る。 */
+   ピンク赤で点滅（v9 と同じ early-blink・1秒周期）し、選んだ行をコーラル（赤橙）にする。
+   発車時刻（残り 0 秒）になったら消灯し、通常の白い時計枠・黄橙の選択行に戻る。
+   prefers-reduced-motion: reduce では点滅させず静止の #eda0aa。 */
+@keyframes early-blink {
+  0%, 100% { background-color: #f4a8b0; }
+  50% { background-color: #e47482; }
+}
 .clock-box.early-light {
-  background-color: #f09aa3;
+  background-color: #f4a8b0;
   box-shadow: inset 0 0 0 2px #d76a78;
   border-radius: 6px;
+  animation: early-blink 1s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .clock-box.early-light { animation: none; background-color: #eda0aa; }
 }
 .early-cap {
   font-size: clamp(10px, 1.55vh, 13px); font-weight: 700; color: #7a1522;
