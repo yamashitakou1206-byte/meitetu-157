@@ -15,7 +15,10 @@
   --link: #1a6fd4;
   --cell: #ececee;
   --side-head: #cfd1d4;
-  --font-jp: "BIZ UDPGothic", "Noto Sans JP", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Yu Gothic", "Meiryo", system-ui, sans-serif;
+  /* v12: 実機タブレット（参考写真 IMG_1086）の書体に合わせ、iOS/iPadOS 標準の Hiragino Sans を最優先にする。
+     Apple 端末以外では Yu Gothic → Noto Sans JP にフォールバック。 */
+  --font: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic", "Noto Sans JP", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-jp: var(--font);
   --alert-red: #b53a20;
   --alert-btn: #d4bc3b;
   /* セーフエリア（iPad/iPhone のステータスバー・ホームインジケータ・ノッチ回避） */
@@ -119,7 +122,7 @@ button { cursor: pointer; }
   flex: 1 1 auto; min-width: 0;
   background: var(--dark); color: #fff;
   display: flex; align-items: center; justify-content: center;
-  font-size: clamp(25px, 6.1vh, 49px); font-weight: 600; letter-spacing: .12em;
+  font-size: clamp(25px, 6.1vh, 49px); font-weight: 500; letter-spacing: .12em;
   padding-left: .12em; white-space: nowrap;
   transition: background .2s, color .2s;
 }
@@ -230,7 +233,13 @@ button { cursor: pointer; }
   text-align: right; font-variant-numeric: tabular-nums;
   font-size: clamp(11px, 2.1vh, 21px); font-weight: 500; letter-spacing: -0.01em;
 }
-.grid td.tm .sec { font-size: .5em; font-weight: 500; margin-left: 2px; color: #3c3c3c; vertical-align: .18em; letter-spacing: 0; }
+/* v12: 実機タブレット（参考写真 IMG_1086 の「09:19 ⁴⁰」）と同じく、秒はコロンなしの2桁を右肩に小さく表示する。
+   HH:MM と同じ濃さ（inherit）にし、上付き（raised）に揃える。 */
+.grid td.tm .sec {
+  font-size: .62em; font-weight: 500; margin-left: .28em; color: inherit;
+  position: relative; top: -.46em; letter-spacing: 0; line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
 .grid td.sym { text-align: center; font-size: clamp(10px, 1.6vh, 15px); color: #222; padding: 0; }
 .grid td.tm.empty { color: transparent; }
 .grid tr.passrow td { color: #85888c; }
@@ -243,7 +252,7 @@ button { cursor: pointer; }
   padding-left: 5px;
 }
 .grid tr.passrow.hikae td.tm { color: var(--ink); font-weight: 500; }
-.grid tr.passrow.hikae td.tm .sec { color: #3c3c3c; }
+.grid tr.passrow.hikae td.tm .sec { color: inherit; }
 .grid tr.timrow { cursor: pointer; -webkit-user-select: none; user-select: none; }
 .grid tr.timrow:active td { background: #dfe3e8; }
 .grid tr.now td { background: #fff5bf !important; }
@@ -305,12 +314,12 @@ button { cursor: pointer; }
 /* 外セクション（乗務区切替の先）の灰色（網掛け）表示 */
 .grid tr.outside-gray td { background: #d4d6d8; color: #222; }
 .grid tr.outside-gray td.st { font-weight: 500; }
-.grid tr.outside-gray td.tm .sec { color: #3c3c3c; }
+.grid tr.outside-gray td.tm .sec { color: inherit; }
 .grid tr.outside-gray.passrow td { color: #85888c; }
 .grid tr.outside-gray.passrow.hikae td { color: var(--ink); }
 .grid tr.outside-gray.passrow.hikae td.st { color: #6b6f74; }
 .grid tr.outside-gray:active td { background: #c5c8cb; }
-/* v8: 種別変更枠（{駅}から{新種別}）— v2 の種別色分けと同じ 7 色・BIZ UDPGothic の太字 */
+/* v8: 種別変更枠（{駅}から{新種別}）— v2 の種別色分けと同じ 7 色・太字（v12: Hiragino Sans） */
 .grid tr.sec-typechg td {
   font-size: clamp(12px, 2.2vh, 21px); font-weight: 700; letter-spacing: .06em;
   border-top: 1.5px solid #1f2022; border-bottom: 1.5px solid #1f2022;
@@ -376,6 +385,34 @@ button { cursor: pointer; }
   box-shadow: 0 2px 0 rgba(0, 0, 0, .18);
 }
 .sa-confirm:active { background: #c4ad31; transform: translateY(1px); }
+
+/* ---------------- v12: 停車確認の5秒前 予告画面（参考写真 IMG_1845） ----------------
+   白地に赤文字（{両数}両 / {駅}停車 / 着時刻・発時刻）。黄色いボタンは出さない。
+   5秒後に通常の赤い停車確認画面（#b53a20＋黄色い「停車確認」ボタン）へ自動で切り替わる。 */
+.stop-alert.stop-prealert {
+  background: #f4f5f7;
+  color: #a3231b;
+  box-shadow: inset 0 0 0 2px #c4c7cb;
+  cursor: pointer;
+  -webkit-user-select: none; user-select: none;
+}
+.stop-alert.stop-prealert .sa-cars {
+  font-size: clamp(32px, 5vw, 52px); font-weight: 500; letter-spacing: .02em;
+}
+.stop-alert.stop-prealert .sa-ryo { font-size: .86em; font-weight: 500; }
+.stop-alert.stop-prealert .sa-station {
+  font-size: clamp(32px, 5vw, 52px); font-weight: 500; letter-spacing: .02em;
+  margin-top: clamp(4px, 1.2vh, 14px); color: #9f221b;
+}
+.stop-alert.stop-prealert .sa-times {
+  margin: auto 0; padding-top: clamp(18px, 5vh, 64px); color: #b0261e;
+}
+.stop-alert.stop-prealert .sa-lbl {
+  font-size: .72em; font-weight: 500; letter-spacing: .02em; color: #b0261e;
+}
+.stop-alert.stop-prealert .sa-val { font-weight: 600; color: #9f221b; }
+.stop-alert.stop-prealert .sa-confirm,
+.stop-alert.stop-prealert .sa-note { display: none; }
 
 /* ---------------- right panel ---------------- */
 .side-head {
@@ -611,6 +648,9 @@ button { cursor: pointer; }
   .sa-station { font-size: clamp(32px, 11vw, 50px); }
   .sa-trow { font-size: clamp(19px, 6.2vw, 28px); }
   .sa-confirm { min-height: 48px; font-size: 21px; }
+  .stop-alert.stop-prealert .sa-cars,
+  .stop-alert.stop-prealert .sa-station { font-size: clamp(30px, 10vw, 46px); }
+  .stop-alert.stop-prealert .sa-times { padding-top: 24px; }
 }
 @media (max-height: 560px) and (orientation: landscape) {
   .topbar { height: calc(34px + var(--safe-top)); }
@@ -628,6 +668,9 @@ button { cursor: pointer; }
   .sa-station { font-size: 30px; }
   .sa-trow { font-size: 19px; }
   .sa-confirm { min-height: 34px; font-size: 16px; }
+  .stop-alert.stop-prealert .sa-cars,
+  .stop-alert.stop-prealert .sa-station { font-size: 26px; }
+  .stop-alert.stop-prealert .sa-times { padding-top: 6px; }
 }
 
 /* ---------------- v5: 秒表示（推定）・走行地点の自動更新・走行シミュレート ---------------- */

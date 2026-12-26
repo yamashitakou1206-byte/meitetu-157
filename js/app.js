@@ -9,10 +9,10 @@
   const $ = (id) => document.getElementById(id);
   const SKEY = 'meitetsuStaff.v1.settings';
   const TKEY_PREFIX = 'meitetsuStaff.v1.train.';
-  // v11: データJSONのキャッシュ版。index.html の css/js の ?v=11 と同期させる。
+  // v12: データJSONのキャッシュ版。index.html の css/js の ?v=12 と同期させる。
   // v9 では data/*.json を ?v= なしの force-cache で取得していたため、v8 時点の旧データ
   // （河和行きが河和口止まり）が端末のHTTPキャッシュに残り続けていた。
-  const DATA_VER = 11;
+  const DATA_VER = 12;
 
   const DAY_LABEL = { weekday: '平日', holiday: '土・休日' };
   const LINE_SHORT = {
@@ -192,6 +192,9 @@
   // 停車確認アラート: 到着（着がなければ発車）の何秒前から、何秒後までを接近とみなすか
   const STOP_ALERT_BEFORE_SEC = 60;
   const STOP_ALERT_AFTER_SEC = 15;
+  // v12: 予告画面（白地に赤文字・ボタンなし）を表示してから、赤い停車確認画面（黄色いボタン）へ
+  // 自動で切り替えるまでの時間（ミリ秒）。参考写真 IMG_1845 の簡易画面を5秒ほど表示する。
+  const STOP_PREALERT_MS = 5000;
 
   // ------------------------------------------------------------------ storage
   function loadSettings() {
@@ -678,7 +681,7 @@
     return null;
   }
 
-  // 時刻セル: HH:MM（+ 秒表示ONなら小さく :SS）
+  // 時刻セル: HH:MM（+ 秒表示ONなら右肩に小さく SS。v12: 実機写真 IMG_1086 の「09:19 ⁴⁰」と同じくコロンなし）
   function setTimeCell(td, sec, showSec) {
     td.textContent = '';
     if (sec == null) return;
@@ -686,7 +689,7 @@
     if (showSec) {
       const sp = document.createElement('span');
       sp.className = 'sec';
-      sp.textContent = ':' + pad2(Math.round(sec) % 60);
+      sp.textContent = pad2(Math.round(sec) % 60);
       td.appendChild(sp);
     }
     td.title = `${fmtHMS(sec)}（距離・速度計算による推定値）`;
@@ -1263,9 +1266,45 @@
     if (note) note.hidden = !showSec;
   }
 
+  // v12: 停車確認の2段階表示
+  //   Stage 1 = 予告画面（#stopAlert.stop-prealert）: 白地に赤文字・ボタンなし。5秒間表示。
+  //   Stage 2 = 従来の赤い停車確認画面（#stopAlert.stop-confirm）: 黄色い「停車確認」ボタン。
+  // 予告画面をタップすると待たずに Stage 2 へ進む。
+  function clearStopAlertTimer() {
+    if (S.alert && S.alert.timer) {
+      clearTimeout(S.alert.timer);
+      S.alert.timer = null;
+    }
+  }
+
+  function setStopAlertStage(stage) {
+    const a = S.alert;
+    if (!a) return;
+    clearStopAlertTimer();
+    a.stage = stage;
+    const el = $('stopAlert');
+    if (!el) return;
+    el.classList.toggle('stop-prealert', stage === 'pre');
+    el.classList.toggle('stop-confirm', stage === 'confirm');
+    el.setAttribute('aria-label', stage === 'pre' ? '停車確認（まもなく）' : '停車確認');
+    fitTextWidth($('saStation'), 16);
+  }
+
+  function startStopPreAlertTimer() {
+    const a = S.alert;
+    if (!a) return;
+    a.timer = setTimeout(() => {
+      // 列車変更・乗務終了・確認済みなどで画面が閉じられていたら何もしない
+      if (S.alert === a && a.stage === 'pre' && !$('stopAlert').hidden) {
+        setStopAlertStage('confirm');
+      }
+    }, STOP_PREALERT_MS);
+  }
+
   function showStopAlert(stop, mode) {
     if (!S.train || !stop) return;
-    S.alert = { stop, mode };
+    clearStopAlertTimer();
+    S.alert = { stop, mode, stage: 'pre', timer: null };
     const cars = ($('carNum').value || '').trim() || '4';
     $('saCars').textContent = cars;
     const nm = shortName(stop.name);
@@ -1276,15 +1315,20 @@
     setRunAuto(nm);
     $('stopAlert').hidden = false;
     document.querySelector('.left').classList.add('alerting');
-    fitTextWidth($('saStation'), 16);
+    setStopAlertStage('pre');
+    startStopPreAlertTimer();
     if (S.running || S.sim.active) updateRunningHighlight(activeSec());
     try { $('stopAlert').scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ }
   }
 
   function hideStopAlert() {
+    clearStopAlertTimer();
     S.alert = null;
     const el = $('stopAlert');
-    if (el) el.hidden = true;
+    if (el) {
+      el.hidden = true;
+      el.classList.remove('stop-prealert', 'stop-confirm');
+    }
     const left = document.querySelector('.left');
     if (left) left.classList.remove('alerting');
   }
@@ -1747,7 +1791,7 @@
       </div>
       <h4>データの注意点</h4>
       <ul>
-        <li>公式PDFは<b>秒を切り捨てて</b>掲載しているため、分（HH:MM）はPDFの記載どおりです。時刻の右に小さく表示する<b>「:SS」は、駅間の営業キロ（全15路線・${(S.dist && S.dist.audit && S.dist.audit.uniquePairs) || 307}区間）と路線最高速度・加減速性能（加速2.8・減速3.8 km/h/s）から走行曲線を計算した推定値</b>で、実物の運転時刻表（スタフ）と同じ<b>15秒単位（:00 / :15 / :30 / :45）に四捨五入</b>しています（⋮メニュー「秒表示（推定）」でON/OFF切替、既定ON）。</li>
+        <li>公式PDFは<b>秒を切り捨てて</b>掲載しているため、分（HH:MM）はPDFの記載どおりです。v12 から実機タブレットの写真（IMG_1086 の「09:19 ⁴⁰」）に合わせ、時刻の右肩に<b>コロンなしの2桁の秒（SS）</b>を小さく上付き表示します。<b>この秒は、駅間の営業キロ（全15路線・${(S.dist && S.dist.audit && S.dist.audit.uniquePairs) || 307}区間）と路線最高速度・加減速性能（加速2.8・減速3.8 km/h/s）から走行曲線を計算した推定値</b>で、実物の運転時刻表（スタフ）と同じ<b>15秒単位（:00 / :15 / :30 / :45）に四捨五入</b>しています（⋮メニュー「秒表示（推定）」でON/OFF切替、既定ON）。</li>
         <li>画面上部の「名古屋乗務区」「神宮前乗務区」などの表記は、列車の始発路線から割り当てた名鉄の乗務員区所（乗務区）の目安です。名古屋乗務区＝名古屋本線・豊川線・津島線・尾西線・竹鼻線・羽島線／神宮前乗務区＝常滑線・空港線・河和線・知多新線／犬山乗務区＝犬山線・各務原線・広見線・小牧線・地下鉄上飯田線／知立乗務区＝三河線・豊田線・西尾線・蒲郡線／瀬戸運輸区＝瀬戸線。公式PDFには乗務区の記載がないため、本線直通列車は始発側の乗務区を表示します（タップすると路線名を表示）。築港線（大江〜東名古屋港）はワンマン運転を金山幹事駅係員が担当しており、運転士用タブレットの導入線区（全線ただし築港線を除く）に含まれないため「金山幹事駅」と表示しています。</li>
         <li>営業キロは日本語版Wikipedia 各路線記事「駅一覧」の駅間キロ・営業キロ（名古屋鉄道公式の路線データに基づく）、最高速度は同「路線諸元」の値です。推定値は参考値であり、公式の秒時刻ではありません。</li>
         <li>⋮メニュー「走行シミュレート（テスト）」で、発車10秒前や途中駅到着70秒前などに飛ばして、走行地点の自動移動・停車確認画面・秒表示をテストできます。</li>
@@ -1757,7 +1801,9 @@
         <li>乗務区が変わるタイミング（ほぼ全ての列車で乗務員が交代する<b>神宮前</b>、犬山線と地下鉄鶴舞線・豊田線を直通する列車の<b>上小田井</b>）では、その駅の行の直後に<b>「外・名本」「外・常滑」「外・犬山」「外・鶴舞」</b>のような区切り行（外＝この先は別の乗務区・別の乗務の担当）を入れ、それ以降の行を<b>灰色（網掛け）</b>で表示します。参考写真（名古屋乗務区 745列車 豊川稲荷→弥富）の「神宮前の下に 外・名本、金山から灰色」と同じ表記です（公式データに乗務区の記載がないため、神宮前での乗務員交代と路線の乗務区割当による推定です。神宮前乗務区が本線から乗務する金山・名鉄名古屋・栄生始発の常滑線列車と、金山・名鉄名古屋・栄生で終わる常滑線直通列車は神宮前で区切りません）。<b>灰色表示の行（または区切り行）をタップすると、その区切りの灰色を解除して通常表示に戻ります</b>（列車ごとにこの端末に保存。⋮メニュー「この列車の入力内容をリセット」で灰色表示に戻ります）。</li>
         <li>列車種別が途中で変わる列車（公式PDFの注記「神宮前から準急」「太田川から急行」「名古屋から急行」「須ケ口から普通」など）は、変更駅の行の直後に<b>「神宮から準急」「太田から急行」「名古から急行」「須口から普通」</b>のような<b>種別変更枠</b>を、新しい種別の色・フォントで表示します（普通=黒地白文字、準急=緑、急行=青、快急=水色、特急=赤、快特=白地赤文字、μＳ=黒地黄文字。画面上部の種別バーと同じ配色）。</li>
         <li><b>発車時刻30秒前の赤点滅（v10・v11）</b>: 乗務開始中または走行シミュレート中に、時刻表で次の停車駅の行を選ぶと、その1つ上の停車駅（これから発車する駅）の<b>発車時刻の30秒前から発車時刻まで</b>、<b>右パネルの時計枠（アナログ時計＋デジタル時刻）がピンク赤に点滅</b>し（v11 で v9 と同じ1秒周期の点滅に戻しました。端末の「視差効果を減らす」設定では点滅せず静止した光）、選んだ行がコーラル色（赤橙）になります。下に「▲ 発車まで残り 00:25（金山発）」のような残り秒数を表示します。<b>発車時刻になると消灯</b>し、通常の白い時計枠・黄橙の選択行に戻ります。発車まで30秒より前は点灯しません（v9 の「30秒以上前から常に点滅」は廃止）。乗務開始・シミュレート外で行を選んでも点灯しません。始発駅の行（1つ上の停車駅がない）は対象外です。</li>
-        <li><b>データの更新（v11）</b>: 時刻表データ（data/*.json）は版番号 <code>?v=11</code> を付けて読み込むようにし、古いデータが端末のキャッシュに残って「河和行きが河和口止まり」と表示され続ける問題を解消しました（v9 で河和までの停車駅・終着を修正済み）。</li>
+        <li><b>停車確認の予告画面（v12）</b>: 停車駅に近づくと（乗務開始中・走行シミュレート中は到着60秒前から、⋮メニュー「停車確認画面テスト」でも）、まず<b>白地に赤文字の予告画面</b>（{両数}両・{駅}停車・着時刻・発時刻、ボタンなし）を<b>5秒間</b>表示し、5秒後に従来の<b>赤い停車確認画面</b>（黄色い「停車確認」ボタン）へ自動で切り替わります。予告画面をタップすると待たずに赤い確認画面へ進みます。列車の変更・乗務終了・シミュレーション終了・停車確認で5秒のタイマーは解除されます。</li>
+        <li><b>フォント（v12）</b>: 実機タブレットの写真に合わせ、iOS/iPadOS 標準の <b>Hiragino Sans</b>（ヒラギノ角ゴシック）を最優先にしました（Apple 端末以外は Yu Gothic → Noto Sans JP）。</li>
+        <li><b>データの更新（v12）</b>: 時刻表データ（data/*.json）は版番号 <code>?v=12</code> を付けて読み込むようにし、古いデータが端末のキャッシュに残って「河和行きが河和口止まり」と表示され続ける問題を解消しました（v9 で河和までの停車駅・終着を修正済み）。</li>
         <li>複数路線にまたがる直通列車は、公式PDFの同一列車番号・同一時刻の区間を連結して1本の列車として表示しています（区間で種別が変わる列車は種別バーのツールチップに表示）。</li>
         <li>同じ列車番号が別路線に複数ある場合（例: 平日「980」は名古屋本線・三河線・尾西線に各1本）は、列車番号入力後に選択肢を表示します。</li>
         <li>知多新線の「富貴→内海」区間の単独列車は公式PDFに種別欄がないため<b>普通</b>として扱っています。</li>
@@ -1846,6 +1892,10 @@
 
     // 停車確認画面
     $('saConfirm').addEventListener('click', confirmStopAlert);
+    // v12: 予告画面（Stage 1）のタップで、5秒待たずに赤い停車確認画面（Stage 2）へ進む
+    $('stopAlert').addEventListener('click', () => {
+      if (S.alert && S.alert.stage === 'pre') setStopAlertStage('confirm');
+    });
     window.addEventListener('resize', () => {
       fitNames();
       if (!$('stopAlert').hidden) fitTextWidth($('saStation'), 16);
@@ -1865,7 +1915,11 @@
       $('btnStart').textContent = S.running ? '乗務中（タップで終了）' : '乗務開始';
       const cur = activeSec();
       if (S.running) { updateRunningHighlight(cur); checkStopAlert(cur); updateLivePosition(cur); toast('乗務開始: 現在時刻から次の停車駅を表示します'); }
-      else { $('nextStop').hidden = true; updateRunningHighlight(cur); }
+      else {
+        // v12: 乗務終了時は自動表示の停車確認（予告の5秒タイマー含む）を閉じる
+        if (S.alert && S.alert.mode === 'auto') hideStopAlert();
+        $('nextStop').hidden = true; updateRunningHighlight(cur);
+      }
       updateEarlyLight(cur);
     });
 
