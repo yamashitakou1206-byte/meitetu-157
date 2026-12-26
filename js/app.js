@@ -171,6 +171,7 @@
     train: null,
     settings: { day: 'weekday', brightness: 100, showPass: false, showLoopPass: true, colored: true, colorV: 2, mark: 'M', showSec: true, last: {} },
     overtakes: null,   // data/overtakes.json（待避駅 loopStations・実際の追い越し overtakes）
+    typeChanges: null, // data/typechanges.json（v8: 公式PDF注記から抽出した種別変更 {駅}から{新種別}）
     edits: {},
     running: false,
     listDay: 'weekday',
@@ -684,6 +685,107 @@
     td.title = `${fmtHMS(sec)}（距離・速度計算による推定値）`;
   }
 
+  // ------------------------------------------------------------------ v8: 乗務区切替（外・{路線略称}）と種別変更枠
+  // 名鉄の乗務員はほぼ全ての列車で神宮前駅で交代する（神宮前駅: 一部の列車を除き運転士・車掌が当駅で交代）。
+  // 犬山線と地下鉄鶴舞線・豊田線の直通列車は上小田井で犬山乗務区⇔知立乗務区が交代する。
+  // → 神宮前（例外あり）・上小田井（IY⇔TT2）の駅行の直後に「外・{路線略称}」の区切り行を入れ、それ以降の行を灰色（網掛け）にする。
+  // 灰色表示のどこかをタップすると、その区切りの灰色を解除して通常表示に戻す（列車ごとに S.edits.unlock へ保存、⋮入力リセットで戻る）。
+  const CHAIN_ABBR = {
+    NH: '名本', TK: '豊川', GN: '西尾', GN2: '蒲郡', MY: '三河', MU: '三河',
+    TT: '豊田', TT2: '鶴舞', TA: '常滑', TA2: '空港', TA3: '河和', TA4: '知多',
+    CH: '築港', ST: '瀬戸', TB: '津島', BS: '尾西', BS2: '尾西',
+    IY: '犬山', IY2: '各務', HM: '広見', KM: '小牧', KM2: '上飯田',
+    TH: '竹鼻', TH2: '羽島',
+  };
+  const DEPOT_BY_CHAIN = {
+    NH: '名古屋乗務区', TK: '名古屋乗務区', TB: '名古屋乗務区', BS: '名古屋乗務区', BS2: '名古屋乗務区',
+    TH: '名古屋乗務区', TH2: '名古屋乗務区',
+    TA: '神宮前乗務区', TA2: '神宮前乗務区', TA3: '神宮前乗務区', TA4: '神宮前乗務区',
+    IY: '犬山乗務区', IY2: '犬山乗務区', HM: '犬山乗務区', KM: '犬山乗務区', KM2: '犬山乗務区',
+    GN: '知立乗務区', GN2: '知立乗務区', MY: '知立乗務区', MU: '知立乗務区', TT: '知立乗務区', TT2: '知立乗務区',
+    ST: '瀬戸運輸区', CH: '金山幹事駅',
+  };
+  const WEST_NH_STATIONS = new Set(['金山', '名鉄名古屋', '栄生']);
+
+  function pairChain(a, b) {
+    const p = pairDist(a, b);
+    return p && p.chain ? p.chain : null;
+  }
+  function nextCrewDepot(chains, from) {
+    for (let i = from; i < chains.length; i++) {
+      const c = chains[i];
+      if (!c || c === 'NH') continue;
+      return DEPOT_BY_CHAIN[c] || '';
+    }
+    return '名古屋乗務区';
+  }
+  // 列車の乗務区切替（外セクション）一覧: [{ idx, station, label, nextDep, startDep, kind }]
+  function sectionBoundaries(t) {
+    if (!t || !t.st) return [];
+    const stl = t.st;
+    const n = stl.length;
+    if (n < 3) return [];
+    const chains = [];
+    for (let k = 0; k < n - 1; k++) chains.push(pairChain(S.stations[stl[k][0]], S.stations[stl[k + 1][0]]));
+    const origin = S.stations[stl[0][0]];
+    const dest = S.stations[stl[n - 1][0]];
+    const startDep = depotLabel(t);
+    const out = [];
+    for (let k = 1; k < n - 1; k++) {
+      const s = stl[k];
+      if (s[1] < 0 && s[2] < 0) continue;   // 通過駅では区切らない
+      const name = S.stations[s[0]];
+      const c0 = chains[k - 1], c1 = chains[k];
+      if (!c0 || !c1) continue;
+      if (name === '神宮前') {
+        const afterTa = c1 === 'TA' || c1 === 'TA2' || c1 === 'TA3' || c1 === 'TA4';
+        // 神宮前乗務区が本線から乗務する列車（栄生・名鉄名古屋・金山始発 → 常滑線方面）は切替なし
+        if (WEST_NH_STATIONS.has(origin) && afterTa) continue;
+        // 神宮前乗務区が本線へ直通乗務して 金山・名鉄名古屋・栄生 で終わる列車は切替なし
+        if (c1 === 'NH' && WEST_NH_STATIONS.has(dest)) continue;
+        out.push({ idx: k, stationId: s[0], station: name, label: CHAIN_ABBR[c1] || '', nextDep: nextCrewDepot(chains, k), startDep, kind: 'shrine' });
+      } else if (name === '上小田井' && ((c0 === 'IY' && c1 === 'TT2') || (c0 === 'TT2' && c1 === 'IY'))) {
+        out.push({ idx: k, stationId: s[0], station: name, label: CHAIN_ABBR[c1] || '', nextDep: nextCrewDepot(chains, k), startDep, kind: 'oda' });
+      }
+    }
+    return out;
+  }
+  // data/typechanges.json の種別変更（[{駅名, 新種別}] の配列、駅順）
+  function typeChangesOf(day, t) {
+    if (!t || !S.typeChanges || !S.typeChanges.trains) return [];
+    const d = S.typeChanges.trains[day === 'holiday' ? 'holiday' : 'weekday'];
+    if (!d) return [];
+    const k = `${t.no || 'sub'}:${t.o}:${t.d}:${t.f}:${t.l}`;
+    const arr = d[k];
+    return Array.isArray(arr) ? arr : [];
+  }
+  function outsideTip(b, locked) {
+    const who = b.nextDep && b.nextDep !== b.startDep
+      ? `乗務区切替: ${b.startDep} → ${b.nextDep}（${b.station}）`
+      : `乗務区切替: ${b.station}で乗務員交代（${b.nextDep || b.startDep}）`;
+    return `${who}${locked ? ' — タップで通常表示に戻す' : ' — 通常表示中（タップで灰色に戻す）'}`;
+  }
+  // 灰色表示のタップ: 解除（forceUnlock）または区切り行のタップで切替
+  function toggleOutsideSection(id, forceUnlock) {
+    if (!id) return;
+    const arr = Array.isArray(S.edits.unlock) ? S.edits.unlock.slice() : [];
+    const i = arr.indexOf(id);
+    if (i >= 0) {
+      if (forceUnlock) return;
+      arr.splice(i, 1);
+      S.edits.unlock = arr;
+      saveEdits();
+      renderGrid();
+      toast('乗務区切替の行を灰色表示に戻しました');
+    } else {
+      arr.push(id);
+      S.edits.unlock = arr;
+      saveEdits();
+      renderGrid();
+      toast('灰色表示を通常表示に戻しました');
+    }
+  }
+
   function renderGrid() {
     const t = S.train;
     const table = $('ttGrid');
@@ -695,6 +797,13 @@
     const showSec = S.settings.showSec !== false;
     ensureTimeline();
     const st = t.st;
+    // v8: 乗務区切替（外・{路線略称}）と種別変更枠（{駅}から{新種別}）
+    const boundaries = sectionBoundaries(t);
+    const bByStation = new Map(boundaries.map((b) => [b.idx, b]));
+    const unlocked = new Set(Array.isArray(S.edits.unlock) ? S.edits.unlock : []);
+    const tcByStation = new Map();
+    typeChangesOf(S.day, t).forEach((c) => { if (Array.isArray(c) && c[0] && !tcByStation.has(c[0])) tcByStation.set(c[0], c[1]); });
+    let outsideB = null;
     // first / last timed (stopping) index
     let firstTimed = -1, lastTimed = -1;
     st.forEach((s, i) => {
@@ -792,7 +901,41 @@
         }
       }
       tr.append(tdSt, tdA, tdSym, tdD);
+      // v8: 乗務区切替の外セクション（灰色表示）— 灰色行のどれかをタップすると通常表示に戻る
+      if (outsideB && !unlocked.has(outsideB.id)) {
+        tr.classList.add('outside-gray');
+        tr.dataset.outid = outsideB.id;
+        if (tr.classList.contains('timrow')) tr.title = '灰色表示（乗務区切替の外区間） — タップで通常表示に戻す（通常表示後はタップで進段選択）';
+      }
       tbody.appendChild(tr);
+      // v8: 種別変更枠（{短縮駅名}から{新種別}）— 変更駅の行の直後（種別ごとの色・フォント）
+      if (!r.isPass && tcByStation.has(name)) {
+        const nt = tcByStation.get(name);
+        const tb = document.createElement('tr');
+        tb.className = 'secrow sec-typechg';
+        tb.dataset.type = nt;
+        tb.title = `種別変更: ${name}から${nt}（公式PDFの注記）`;
+        const tdc = document.createElement('td');
+        tdc.colSpan = 4;
+        tdc.textContent = `${shortName(name)}から${nt}`;
+        tb.appendChild(tdc);
+        tbody.appendChild(tb);
+      }
+      // v8: 乗務区切替の区切り行（外・{路線略称}）— 切替駅の行の直後
+      const b = bByStation.get(r.i);
+      if (b) {
+        outsideB = Object.assign({ id: `out:${b.stationId}` }, b);
+        const isLocked = !unlocked.has(outsideB.id);
+        const dv = document.createElement('tr');
+        dv.className = 'secrow sec-outside' + (isLocked ? '' : ' unlocked');
+        dv.dataset.outid = outsideB.id;
+        dv.title = outsideTip(outsideB, isLocked);
+        const tdc = document.createElement('td');
+        tdc.colSpan = 4;
+        tdc.textContent = `外・${b.label}`;
+        dv.appendChild(tdc);
+        tbody.appendChild(dv);
+      }
     });
 
     // fill empty ruled rows so that the table looks like a full sheet (as in the photo)
@@ -1544,6 +1687,8 @@
         <li>公式PDFで着・発の両方の記載がある駅はその時刻を表示し、着時刻がない中間駅は省略せず、<b>発車時刻と同じ分（HH:MM）</b>を着欄に表示しています（秒は推定）。公式PDFで発時刻がない中間駅も同様に着時刻と同じ分を発欄に表示します。始発駅の着欄は空欄、終着駅の発欄は空欄です。</li>
         <li>通過駅は「レ」、着と発の差が2分以上ある駅は「⊗」で表示します（⋮メニューで「通過駅も表示」に切替可）。</li>
         <li>通過駅のうち<b>待避設備のある駅（待避駅）</b>を通過するときは、停車駅の間に小さい駅名で<b>通過時刻</b>だけを表示します（着欄・記号欄は空欄、発欄に15秒刻みの推定通過時刻）。対象は ${(S.overtakes && S.overtakes.loopStations) ? S.overtakes.loopStations.length : 22} 駅: ${(S.overtakes && S.overtakes.loopStations) ? S.overtakes.loopStations.join('・') : ''}（日本語版Wikipedia各駅記事の待避線・待避型ホームによる。2026-03-14改正時点）。⋮メニュー「待避通過時刻を表示」でON/OFF切替（既定ON）。通過時刻は距離・速度計算による推定値を15秒刻みに切り捨てた参考値で、公式時刻ではありません。同じ方向の列車が実際に待避している場合は行のツールチップに「◯◯列車の待避あり」と表示します（注: 2026-03-14平日の872F（新鵜沼→空港）は参考写真と同じく聚楽園 08:31・西ノ口 08:59 通過として表示されますが、現行ダイヤではこの時刻に同方向の待車はいません）。</li>
+        <li>乗務区が変わるタイミング（ほぼ全ての列車で乗務員が交代する<b>神宮前</b>、犬山線と地下鉄鶴舞線・豊田線を直通する列車の<b>上小田井</b>）では、その駅の行の直後に<b>「外・名本」「外・常滑」「外・犬山」「外・鶴舞」</b>のような区切り行（外＝この先は別の乗務区・別の乗務の担当）を入れ、それ以降の行を<b>灰色（網掛け）</b>で表示します。参考写真（名古屋乗務区 745列車 豊川稲荷→弥富）の「神宮前の下に 外・名本、金山から灰色」と同じ表記です（公式データに乗務区の記載がないため、神宮前での乗務員交代と路線の乗務区割当による推定です。神宮前乗務区が本線から乗務する金山・名鉄名古屋・栄生始発の常滑線列車と、金山・名鉄名古屋・栄生で終わる常滑線直通列車は神宮前で区切りません）。<b>灰色表示の行（または区切り行）をタップすると、その区切りの灰色を解除して通常表示に戻ります</b>（列車ごとにこの端末に保存。⋮メニュー「この列車の入力内容をリセット」で灰色表示に戻ります）。</li>
+        <li>列車種別が途中で変わる列車（公式PDFの注記「神宮前から準急」「太田川から急行」「名古屋から急行」「須ケ口から普通」など）は、変更駅の行の直後に<b>「神宮から準急」「太田から急行」「名古から急行」「須口から普通」</b>のような<b>種別変更枠</b>を、新しい種別の色・フォントで表示します（普通=黒地白文字、準急=緑、急行=青、快急=水色、特急=赤、快特=白地赤文字、μＳ=黒地黄文字。画面上部の種別バーと同じ配色）。</li>
         <li>複数路線にまたがる直通列車は、公式PDFの同一列車番号・同一時刻の区間を連結して1本の列車として表示しています（区間で種別が変わる列車は種別バーのツールチップに表示）。</li>
         <li>同じ列車番号が別路線に複数ある場合（例: 平日「980」は名古屋本線・三河線・尾西線に各1本）は、列車番号入力後に選択肢を表示します。</li>
         <li>知多新線の「富貴→内海」区間の単独列車は公式PDFに種別欄がないため<b>普通</b>として扱っています。</li>
@@ -1654,10 +1799,21 @@
       else { $('nextStop').hidden = true; updateRunningHighlight(cur); }
     });
 
-    // timetable grid: 停車駅の行をタップで選択（進段）
+    // timetable grid: 停車駅の行をタップで選択（進段）。
+    // v8: 灰色（外セクション）の行・区切り行をタップしたときは灰色を解除して通常表示に戻す。
     $('ttGrid').addEventListener('click', (e) => {
+      const sec = e.target.closest('tr.secrow');
+      if (sec) {
+        if (sec.dataset.outid) toggleOutsideSection(sec.dataset.outid, false);
+        return;
+      }
       const tr = e.target.closest('tr[data-idx]');
-      if (!tr || !tr.classList.contains('timrow')) return;
+      if (!tr) return;
+      if (tr.classList.contains('outside-gray')) {
+        toggleOutsideSection(tr.dataset.outid, true);
+        return;
+      }
+      if (!tr.classList.contains('timrow')) return;
       toggleRowSelection(Number(tr.dataset.idx));
     });
 
@@ -1792,16 +1948,18 @@
     $('app').style.setProperty('--bright', ((S.settings.brightness || 100) / 100).toFixed(2));
 
     try {
-      const [stations, meta, dist, overtakes] = await Promise.all([
+      const [stations, meta, dist, overtakes, typeChanges] = await Promise.all([
         fetchJSON('data/stations.json'),
         fetchJSON('data/meta.json').catch(() => null),
         fetchJSON('data/distances.json').catch(() => null),
         fetchJSON('data/overtakes.json').catch(() => null),
+        fetchJSON('data/typechanges.json').catch(() => null),
       ]);
       S.stations = stations;
       S.meta = meta;
       S.dist = dist;
       S.overtakes = overtakes;
+      S.typeChanges = typeChanges;
     } catch (e) {
       $('ttGrid').innerHTML = '<tbody><tr><td colspan="4">データの読み込みに失敗しました。ローカルHTTPサーバー経由で開いてください。</td></tr></tbody>';
       return;
