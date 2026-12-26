@@ -193,7 +193,8 @@ button { cursor: pointer; }
   height: clamp(44px, 9.0vh, 106px);
   display: flex;
   background: #f0f1f2;
-  border-bottom: 1.5px solid var(--line);
+  /* v19: 罫線の太さを時刻表の罫線（1px）に揃え、表の上端と1本の線でつなぐ（二重線にしない） */
+  border-bottom: 1px solid var(--line);
 }
 .sub-left { flex: 0 0 41.6%; display: flex; flex-direction: column; border-right: 1.5px solid var(--line); min-width: 0; }
 .sub-mid { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
@@ -234,11 +235,15 @@ button { cursor: pointer; }
    行の高さ 60/1463＝4.10%H（iPad 820×1180 で 48.4px）→ 12駅＋空行6行で画面下端まで 17.9 行が並ぶ。 */
 .grid-wrap { flex: 1 1 auto; min-height: 0; overflow: auto; background: var(--bg); }
 .grid { border-collapse: collapse; table-layout: fixed; width: 81.5%; }
+/* v19: 罫線・枠の隙間と継ぎ目の修正。
+   - 罫線の色を外枠と同じ var(--line) に統一（#222326 とのわずかな色差をなくす）
+   - 表の最初の行の上罫線と最初の列の左罫線を消し、発着見出しの下線／左ペインの外枠線と二重にならないようにする
+   - 行の高さは JS の snapGridPixels() が整数pxの --grid-row-h を入れる（端数のままだと実機 Safari で 1px 罫線がにじんだり 1px 欠けて見えるため）。未設定時は v18 の clamp。 */
 .grid td {
-  border: 1px solid #222326;
+  border: 1px solid var(--line);
   /* v18: 行の高さ 48.4px（4.10vh）→ 40px（3.39vh）。小さくした駅名・時刻に合わせて枠も低くし、
      空罫線行（fillGridRows）は新しい行高で画面下端まで埋める。 */
-  padding: 0 4px; height: clamp(22px, 3.39vh, 40px);
+  padding: 0 4px; height: var(--grid-row-h, clamp(22px, 3.39vh, 40px));
   line-height: 1.05;
   white-space: nowrap; overflow: hidden;
   /* v15: 通常行は純白 #ffffff、灰色行は #d4d6d8（差 43）。
@@ -246,6 +251,8 @@ button { cursor: pointer; }
      （filter: brightness で 255 に飽和して灰色が白く飛ばないように）。未設定時は上の既定色。 */
   background: var(--row-bg, #ffffff);
 }
+.grid tbody tr:first-child td { border-top: none; }
+.grid td:first-child { border-left: none; }
 /* v18: ユーザー要望「種別や両数の表示は大丈夫ですが 時刻や停車駅の表記がまだ大きいのでもっと小さくしてください」
    を受け、時刻表の駅名・時刻だけをさらに約 25% 縮小（v17 → v18: 駅名 28 → 21px・時刻 30 → 23px・秒 16.5 → 12.65px）。
    種別バー（普通/特急・M・両数・通告）・右パネル・列比率は v17 のまま。
@@ -280,9 +287,11 @@ button { cursor: pointer; }
 .grid tr.passrow.hikae td.tm .sec { color: inherit; }
 .grid tr.timrow { cursor: pointer; -webkit-user-select: none; user-select: none; }
 .grid tr.timrow:active td { background: var(--row-active, #eef0f2); }
+.grid tr.now { background: var(--now-bg, #fff5bf); }
 .grid tr.now td { background: var(--now-bg, #fff5bf) !important; }
 /* タップで選んだ停車駅の行（進段）: 実機タブレットの動画同様、行全体を鮮やかな黄橙色に。
    駅名欄をやや濃い橙（#f39814）、時刻欄を黄橙（#f6a81c）にして文字は黒のままくっきり表示。 */
+.grid tr.selrow { background: #f6a81c; }
 .grid tr.selrow td { background: #f6a81c !important; color: #111 !important; }
 .grid tr.selrow td.st { background: #f39814 !important; font-weight: 700; }
 .grid tr.selrow td.tm { font-weight: 600; }
@@ -311,6 +320,7 @@ button { cursor: pointer; }
   font-size: clamp(10px, 1.55vh, 13px); font-weight: 700; color: #7a1522;
   margin-top: 1px; white-space: nowrap; letter-spacing: .01em;
 }
+.grid tr.selrow.early { background: #eb8b6c; }
 .grid tr.selrow.early td { background: #eb8b6c !important; color: #111 !important; }
 .grid tr.selrow.early td.st { background: #e57b5b !important; }
 .grid tr.origrow td.st, .grid tr.destrow td.st { font-weight: 600; }
@@ -326,6 +336,7 @@ button { cursor: pointer; }
 }
 /* v13: 「外・名本」などの区切り行は廃止。v15: 乗務区切替駅（神宮前・上小田井）の行そのものは白のままにし、その次の行から灰色表示にする。 */
 /* 外セクション（乗務区切替の先）の灰色（網掛け）表示 */
+.grid tr.outside-gray { background: var(--gray-bg, #d4d6d8); }
 .grid tr.outside-gray td { background: var(--gray-bg, #d4d6d8); color: #222; }
 .grid tr.outside-gray td.st { font-weight: 500; }
 .grid tr.outside-gray td.tm .sec { color: inherit; }
@@ -446,6 +457,11 @@ button { cursor: pointer; }
   font-size: clamp(10px, 2.0vh, 23px); display: flex; align-items: center; justify-content: center;
   letter-spacing: .04em;
 }
+/* v19: 右パネルの枠どうしを隙間なく接着する（運転概況確認→徐行の間に白い帯が出ないようにし、
+   前の枠の下罫線と次の枠の上罫線が二重の太線にならないようにする）。 */
+.field + .field .f-head,
+.side-head2 + .field .f-head { border-top: none; }
+.field + .side-head2 { border-top: none; }
 .clock-box { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; padding: clamp(4px, .7vh, 8px) 0 clamp(2px, .7vh, 8px); }
 .clock { width: clamp(44px, 8.9vh, 105px); height: auto; display: block; }
 .digi {
@@ -455,7 +471,7 @@ button { cursor: pointer; }
 }
 
 .field { display: flex; flex-direction: column; flex: 0 0 auto; }
-.field.slow { margin-top: clamp(4px, 1.23vh, 15px); }
+.field.slow { margin-top: 0; }
 .field.grow { flex: 0 0 auto; }
 .f-head {
   background: #7e8186; color: #111;
@@ -605,6 +621,9 @@ button { cursor: pointer; }
   display: block; width: 100%; text-align: left; padding: 10px 12px; font-size: 15px;
   border: none; background: none; border-radius: 6px;
 }
+/* v19: .menu-item の display:block が hidden 属性を上書きしてしまうため、hidden のときは必ず非表示にする
+   （⋮ メニューの「シミュレーション終了（実時刻へ）」は実行中だけ表示） */
+.menu-item[hidden] { display: none; }
 .menu-item:active { background: #eef1f5; }
 .menu-item.danger { color: #b3261e; }
 .menu-item.on::after { content: " ✓"; color: var(--link); font-weight: 700; }
@@ -667,7 +686,7 @@ button { cursor: pointer; }
   .f-input { height: 32px; font-size: 17px; }
   .badge { width: 36px; font-size: 17px; }
   .f-area { height: 46px; font-size: 14px; }
-  .field.slow { margin-top: 8px; }
+  .field.slow { margin-top: 0; }
   .field.slow .f-area { height: 44px; }
   .field.grow .f-area { height: 110px; }
   .subhead { height: 66px; }
@@ -700,7 +719,7 @@ button { cursor: pointer; }
   .f-input { height: 24px; font-size: 13px; }
   .badge { width: 26px; font-size: 13px; }
   .f-area { height: 24px; font-size: 12px; }
-  .field.slow { margin-top: 4px; }
+  .field.slow { margin-top: 0; }
   .field.slow .f-area { height: 28px; }
   .field.grow .f-area { height: 64px; }
   .stop-alert { padding: 8px 12px 10px; }

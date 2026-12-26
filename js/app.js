@@ -9,10 +9,10 @@
   const $ = (id) => document.getElementById(id);
   const SKEY = 'meitetsuStaff.v1.settings';
   const TKEY_PREFIX = 'meitetsuStaff.v1.train.';
-  // v18: データJSONのキャッシュ版。index.html の css/js の ?v=18 と同期させる。
+  // v19: データJSONのキャッシュ版。index.html の css/js の ?v=19 と同期させる。
   // v9 では data/*.json を ?v= なしの force-cache で取得していたため、v8 時点の旧データ
   // （河和行きが河和口止まり）が端末のHTTPキャッシュに残り続けていた。
-  const DATA_VER = 18;
+  const DATA_VER = 19;
 
   const DAY_LABEL = { weekday: '平日', holiday: '土・休日' };
   const LINE_SHORT = {
@@ -912,9 +912,57 @@
     });
 
     table.appendChild(tbody);
+    snapGridPixels();
     fillGridRows();
     fitGridNames();
     applyRowSelection(false);
+  }
+
+  // v19: 罫線・枠の隙間（1px の欠け・にじみ）の修正。
+  // 時刻表の幅・列幅・行の高さを整数 CSS px に丸める。端数のまま（v18 は表幅 418.047px、列境 81.984 / 238.375 /
+  // 262.969px、行 40.002px など）だと、実機 iPad の Safari で 1px 罫線が半端なピクセルに落ちてにじんだり、
+  // セルの地色（黄色の選択行・灰色行）の境目に白いヘアラインが覗いたりする。
+  // 左ペインの幅も整数pxにし、発着見出しの下端を整数pxに合わせて表の先頭行をちょうど罫線の位置から始める。
+  function snapGridPixels() {
+    const left = document.querySelector('.left');
+    const side = document.querySelector('.side');
+    const sb = document.querySelector('.subhead');
+    const gw = $('gridWrap');
+    const table = $('ttGrid');
+    const rootStyle = document.documentElement.style;
+    if (window.matchMedia('(max-width: 760px)').matches) {
+      // スマホ（縦積み・全幅表示）は CSS のまま。インラインで上書きした値を戻す
+      if (left) left.style.flex = '';
+      if (side) side.style.flex = '';
+      if (sb) sb.style.height = '';
+      if (table) { table.style.width = ''; table.querySelectorAll('col').forEach((c) => { c.style.width = ''; }); }
+      rootStyle.removeProperty('--grid-row-h');
+      return;
+    }
+    if (!left || !side || !gw || !table) return;
+    // 左右ペインの境目（縦の外枠線）を整数pxに
+    const appW = $('app').clientWidth;
+    if (appW > 0) {
+      const lw = Math.round(appW * 0.628);
+      left.style.flex = `0 0 ${lw}px`;
+      side.style.flex = `1 1 ${appW - lw}px`;
+    }
+    // 発着見出しの下端（= 表の上端）を整数pxに
+    if (sb) {
+      sb.style.height = '';
+      const r = sb.getBoundingClientRect();
+      const frac = r.bottom - Math.round(r.bottom);
+      if (Math.abs(frac) > 0.02) sb.style.height = (r.height - frac).toFixed(2) + 'px';
+    }
+    // 表の幅と列幅を整数pxに（合計が表幅と一致するよう最後の列で端数を吸収）
+    const tw = Math.max(80, Math.round(gw.clientWidth * 0.815));
+    table.style.width = tw + 'px';
+    const ws = [Math.round(tw * 0.193), Math.round(tw * 0.375), Math.round(tw * 0.059)];
+    ws.push(tw - (ws[0] + ws[1] + ws[2]));
+    table.querySelectorAll('col').forEach((c, i) => { if (ws[i] != null) c.style.width = ws[i] + 'px'; });
+    // 行の高さを整数pxに（v18 の 3.39vh は iPad 820×1180 で 40px）
+    const rowH = Math.max(22, Math.min(40, Math.round(window.innerHeight * 0.0339)));
+    rootStyle.setProperty('--grid-row-h', rowH + 'px');
   }
 
   // v16: IMG_1086 と同じく、停車駅の下に空の罫線行を画面下端（表の下端）まで埋める。
@@ -961,6 +1009,13 @@
         tr.appendChild(td);
       }
       tbody.appendChild(tr);
+      // v19: border-collapse の折り返し（±0.5px）を最後の空行で吸収し、表の下端を wrap の下端にぴったり合わせる
+      const wr = wrap.getBoundingClientRect();
+      const over = table.getBoundingClientRect().bottom - (wr.top + wrap.clientHeight);
+      if (Math.abs(over) > 0.05 && Math.abs(over) < 4) {
+        const nh = Math.max(4, rem - over);
+        [...tr.children].forEach((td) => { td.style.height = nh.toFixed(2) + 'px'; });
+      }
     }
   }
 
@@ -1117,6 +1172,9 @@
     const passEl = $('mnuPass');
     passEl.textContent = S.settings.showPass ? '通過駅も表示中（停車駅のみに戻す）' : '通過駅も表示する';
     $('dayNote').textContent = `現在表示中: ${dayLabel(S.day)}ダイヤ`;
+    // v19: シミュレーション中だけ ⋮ メニューに「シミュレーション終了（実時刻へ）」を出す
+    const sx = $('mnuSimExit');
+    if (sx) sx.hidden = !S.sim.active;
   }
 
   // ------------------------------------------------------------------ clock & running state
@@ -1458,6 +1516,7 @@
     S.sim.active = true;
     S.sim.playing = false;
     S.sim.lastTs = Date.now();
+    S.simConfirmed = {};   // v19: 新しいシミュレーション開始時は停車確認の確認済みをリセット
     if (sec != null) S.sim.sec = sec;
     else {
       const b = simBounds();
@@ -1478,6 +1537,11 @@
     $('ovSim').hidden = true;
     if (S.alert && S.alert.mode === 'sim') hideStopAlert();
     setSimPlaying(false);
+    // v19: シミュレーション終了時に「次の停車駅」の黄色ハイライト（tr.now）を残さない。
+    // 乗務中なら実時刻での次の停車駅に付け替え、乗務外なら消す。
+    if (S.running) updateRunningHighlight(activeSec());
+    else document.querySelectorAll('#ttGrid tr.now').forEach((r) => r.classList.remove('now'));
+    updateEarlyLight(activeSec());
     if (!silent) {
       tickClock();
       toast('現在時刻に戻しました');
@@ -1521,6 +1585,10 @@
   function openSimPanel() {
     if (!S.train) return;
     if (!S.sim.active) startSim();
+    // v19: モーダルを閉じている間もシミュレーションは動き続けている。
+    // 開き直したときは今の走行時刻・再生状態（▶ 再生／⏸ 一時停止）をそのまま表示する。
+    const pl = $('simPlay');
+    if (pl) pl.textContent = S.sim.playing ? '⏸ 一時停止' : '▶ 再生';
     updateSimUI(activeSec());
     $('ovSim').hidden = false;
   }
@@ -1544,7 +1612,7 @@
   // ------------------------------------------------------------------ day switching
   async function switchDay(day) {
     if (!DAY_LABEL[day]) return;
-    if (day === S.day) { closeAllOverlays(); return; }
+    if (day === S.day) { closeOverlaysKeepSim(); return; }
     let d;
     try { d = await loadDay(day); } catch (e) { toast('データの読み込みに失敗しました'); return; }
     const no = S.train ? S.train.no : '';
@@ -1561,7 +1629,7 @@
       setTrain(day, pick._idx);
       toast(`${dayLabel(day)}ダイヤの ${no}列車 を表示しました`);
     } else {
-      closeAllOverlays();
+      closeOverlaysKeepSim();
       renderDaySegs();
       toast(`${dayLabel(day)}ダイヤに ${no}列車 はありません（${dayLabel(S.day)}のみ）`);
     }
@@ -1799,10 +1867,11 @@
         <li><b>発車時刻30秒前の赤点滅（v10・v11）</b>: 乗務開始中または走行シミュレート中に、時刻表で次の停車駅の行を選ぶと、その1つ上の停車駅（これから発車する駅）の<b>発車時刻の30秒前から発車時刻まで</b>、<b>右パネルの時計枠（アナログ時計＋デジタル時刻）がピンク赤に点滅</b>し（v11 で v9 と同じ1秒周期の点滅に戻しました。端末の「視差効果を減らす」設定では点滅せず静止した光）、選んだ行がコーラル色（赤橙）になります。下に「▲ 発車まで残り 00:25（金山発）」のような残り秒数を表示します。<b>発車時刻になると消灯</b>し、通常の白い時計枠・黄橙の選択行に戻ります。発車まで30秒より前は点灯しません（v9 の「30秒以上前から常に点滅」は廃止）。乗務開始・シミュレート外で行を選んでも点灯しません。始発駅の行（1つ上の停車駅がない）は対象外です。</li>
         <li><b>停車確認の予告画面（v12）</b>: 停車駅に近づくと（乗務開始中・走行シミュレート中は到着60秒前から、⋮メニュー「停車確認画面テスト」でも）、まず<b>白地に赤文字の予告画面</b>（{両数}両・{駅}停車・着時刻・発時刻、ボタンなし）を<b>5秒間</b>表示し、5秒後に従来の<b>赤い停車確認画面</b>（黄色い「停車確認」ボタン）へ自動で切り替わります。予告画面をタップすると待たずに赤い確認画面へ進みます。列車の変更・乗務終了・シミュレーション終了・停車確認で5秒のタイマーは解除されます。</li>
         <li><b>フォント（v12）</b>: 実機タブレットの写真に合わせ、iOS/iPadOS 標準の <b>Hiragino Sans</b>（ヒラギノ角ゴシック）を最優先にしました（Apple 端末以外は Yu Gothic → Noto Sans JP）。</li>
+        <li><b>走行シミュレートの継続動作と罫線の継ぎ目修正（v19）</b>: 走行シミュレートのモーダルを ×・背景タップ・Esc で閉じてもシミュレーションは終了せず、メイン画面の時計・走行地点・発車30秒前の赤点滅・停車確認画面がそのまま動き続けます（画面下の SIM バーのような浮遊 UI は出しません）。実時刻に戻すときは、モーダル内の黄色い「現在時刻に戻す（シミュレーション終了）」か、⋮ メニューの「シミュレーション終了（実時刻へ）」をタップしてください（⋮ メニューではシミュレーション実行中だけ表示されます）。また、時刻表の罫線を整数ピクセルに揃え、発着見出しの下線・左ペインの外枠線と二重にならないようにしました。右パネルの「運転概況確認」と「徐行」の間の白い隙間もなくし、実機と同じように枠を接着しています。</li>
         <li><b>停車駅・時刻のさらに縮小（v18）</b>: 種別バー（普通・特急など）や両数の表示はそのままに、時刻表の文字だけをもう一段小さくしました（駅名 28→21px・時刻 30→23px・秒 16.5→12.65px・⊗ 18→14px・待避駅名 10→9.5px・種別変更枠 26.5→20.5px・行の高さ 48.4→40px）。空の罫線行は小さくなった行の高さに合わせて画面下端まで埋まり、列の比率（駅名19.3%／着37.5%／記号5.9%／発37.3%）はこれまでどおりです。</li>
         <li><b>全体サイズの縮小（v17）</b>: 実機 iPad（Hiragino Sans）で文字と枠が大きすぎ、時刻の右端の秒が切れて見えていたため、実機タブレットの写真 IMG_1405 の見た目に合わせて全体の文字・枠を 25〜30% 縮小しました（種別バー 普通 69px・M 78px・両数 64px・通告 32px／駅名 28px・時刻 30px・秒 16.5px／発着・設定番号・列車番号 26〜30px／乗務開始 38px・デジタル時刻 35px・時計 105px／右パネルの見出し 21〜23px・個人通告 16.5px など。行の高さ 48.4px・列の比率 駅名19.3%／着37.5%／記号5.9%／発37.3% はそのまま）。Hiragino Sans は数字が Noto Sans JP より約 16〜24% 広いので、その幅でも着時刻・発時刻のセルに余白を残して収まるよう、時刻欄を右詰め・右余白 6px にして余白を確保し、全セルで横はみ出し・切れが起きないことを検証しました。</li>
-        <li><b>実機写真の比率再現（v16）</b>: 実機タブレットの写真 IMG_1086 に合わせ、左ペイン 62.8%／右ペイン 37.2%、時刻表は左ペインの 81.5%（駅名19.3%・着37.5%・記号5.9%・発37.3%、右側は余白）、行の高さは画面高の 4.10%（iPad 820×1180 で 48.4px）、停車駅の下に空の罫線行を画面下端まで埋めて表示します。文字も写真の比率に合わせて大きくしました（普通／急行などの種別バー、駅名・時刻・秒、発着・設定番号、乗務開始、時計・デジタル時刻、右パネルの見出し・個人通告など）。<br>また、乗務中の緑文字のボタン表示（乗務中は黒文字の「乗務終了」に変更）・時計下の「▲ 次の停車駅」・走行地点の「自動」ピル、画面下に浮かぶ SIM バー、最下部の「公式PDF注記」バーを廃止しました（緑の徐行バー・準急の色・時計の赤点滅と「▲ 発車まで残り」はそのまま）。走行シミュレートは ⋮メニューのモーダル内で操作し、モーダルを閉じると終了します。</li>
-        <li><b>データの更新（v12〜v18）</b>: 時刻表データ（data/*.json）は版番号 <code>?v=18</code> を付けて読み込むようにし、古いデータが端末のキャッシュに残って「河和行きが河和口止まり」と表示され続ける問題を解消しました（v9 で河和までの停車駅・終着を修正済み）。v13 では停車確認画面（予告・赤い確認）と右パネルの背景・枠線が端末の画面下端（ホームインジケータの領域も含む）まで隙間なく伸びるようにしました。</li>
+        <li><b>実機写真の比率再現（v16）</b>: 実機タブレットの写真 IMG_1086 に合わせ、左ペイン 62.8%／右ペイン 37.2%、時刻表は左ペインの 81.5%（駅名19.3%・着37.5%・記号5.9%・発37.3%、右側は余白）、行の高さは画面高の 4.10%（iPad 820×1180 で 48.4px）、停車駅の下に空の罫線行を画面下端まで埋めて表示します。文字も写真の比率に合わせて大きくしました（普通／急行などの種別バー、駅名・時刻・秒、発着・設定番号、乗務開始、時計・デジタル時刻、右パネルの見出し・個人通告など）。<br>また、乗務中の緑文字のボタン表示（乗務中は黒文字の「乗務終了」に変更）・時計下の「▲ 次の停車駅」・走行地点の「自動」ピル、画面下に浮かぶ SIM バー、最下部の「公式PDF注記」バーを廃止しました（緑の徐行バー・準急の色・時計の赤点滅と「▲ 発車まで残り」はそのまま）。走行シミュレートは ⋮メニューのモーダル内で操作し、モーダルを閉じると終了します（v16）。</li>
+        <li><b>データの更新（v12〜v19）</b>: 時刻表データ（data/*.json）は版番号 <code>?v=19</code> を付けて読み込むようにし、古いデータが端末のキャッシュに残って「河和行きが河和口止まり」と表示され続ける問題を解消しました（v9 で河和までの停車駅・終着を修正済み）。v13 では停車確認画面（予告・赤い確認）と右パネルの背景・枠線が端末の画面下端（ホームインジケータの領域も含む）まで隙間なく伸びるようにしました。</li>
         <li><b>灰色表示と明るさ（v14）</b>: トップバーの ＋ で明るさを上げている端末（例: 135%）では、画面全体を明るくする処理（filter: brightness）で通常行も灰色行も白（255）に飽和し、灰色の網掛けが全列車で見えなくなっていました（v13 の不具合）。v14 では行の地色を明るさに合わせて補正し、明るさ 55〜135% のどの設定でも灰色行 <code>#d4d6d8</code> が白く飛ばずはっきり見えるようにしました。v15 では通常行を純白 <code>#ffffff</code> にしたので、明るさ 100% でも 135% でも通常行は真っ白・灰色行は <code>#d4d6d8</code> のままです。また v8〜v13 で端末に保存された「灰色表示を解除」の記録は一度だけ自動でリセットされ、更新後はすべての対象列車が灰色表示に戻ります（両数・メモなど他の入力はそのまま。列車ごとの ⋮「この列車の入力内容をリセット」でも灰色に戻ります）。</li>
         <li>複数路線にまたがる直通列車は、公式PDFの同一列車番号・同一時刻の区間を連結して1本の列車として表示しています（区間で種別が変わる列車は種別バーのツールチップに表示）。</li>
         <li>同じ列車番号が別路線に複数ある場合（例: 平日「980」は名古屋本線・三河線・尾西線に各1本）は、列車番号入力後に選択肢を表示します。</li>
@@ -1826,8 +1895,13 @@
   }
 
   // ------------------------------------------------------------------ overlays
+  // 列車の切替などでシミュレーションごと終了するとき（setTrain / ダイヤ切替）
   function closeAllOverlays() {
     if (S.sim.active) exitSim(true);
+    ['ovNumber', 'ovList', 'ovMenu', 'ovInfo', 'ovDay', 'ovSim'].forEach((id) => { const el = $(id); if (el) el.hidden = true; });
+  }
+  // v19: オーバーレイだけ閉じる（走行シミュレートは継続）。×・背景タップ・Esc はこちら。
+  function closeOverlaysKeepSim() {
     ['ovNumber', 'ovList', 'ovMenu', 'ovInfo', 'ovDay', 'ovSim'].forEach((id) => { const el = $(id); if (el) el.hidden = true; });
   }
   function anyOverlayOpen() {
@@ -1888,6 +1962,7 @@
     });
     window.addEventListener('resize', () => {
       fitNames();
+      snapGridPixels();
       fillGridRows();
       fitGridNames();
       if (!$('stopAlert').hidden) fitTextWidth($('saStation'), 16);
@@ -1982,6 +2057,8 @@
       toast(S.settings.showSec ? '秒表示（推定）: ON' : '秒表示（推定）: OFF（HH:MM表示）');
     });
     $('mnuSim').addEventListener('click', () => { $('ovMenu').hidden = true; openSimPanel(); });
+    // v19: ⋮ メニューからシミュレーションを終了して実時刻に戻す（モーダルを閉じても継続するため）
+    $('mnuSimExit').addEventListener('click', () => { $('ovMenu').hidden = true; if (S.sim.active) exitSim(); });
     $('mnuStopTest').addEventListener('click', () => { $('ovMenu').hidden = true; openStopAlertTest(); });
     $('mnuInfo').addEventListener('click', () => { $('ovMenu').hidden = true; openInfo(); });
     $('mnuReset').addEventListener('click', () => {
@@ -2029,23 +2106,23 @@
     $('simJumpArr').addEventListener('click', () => simJumpTo('arr'));
 
     // generic close buttons & background click
-    // v16: 走行シミュレートのモーダルを閉じたらシミュレーションも終了する（SIM バーが無くなったので、
-    //      閉じたまま裏でテスト時計が動き続ける状態を残さない）。
+    // v19: 走行シミュレートのモーダルは × ボタン／背景タップ／Esc で閉じてもシミュレーションを終了しない。
+    //      閉じたあともメイン画面の時計・走行地点・赤点滅・停車確認画面が動き続ける（SIM バーなどの浮遊 UI は出さない）。
+    //      実時刻に戻すのは、モーダル内の黄色い「現在時刻に戻す（シミュレーション終了）」か、⋮ メニューの
+    //      「シミュレーション終了（実時刻へ）」だけ。
     document.querySelectorAll('[data-close]').forEach((b) => {
       b.addEventListener('click', () => {
-        if (b.dataset.close === 'ovSim' && S.sim.active) { exitSim(true); return; }
         $(b.dataset.close).hidden = true;
       });
     });
     ['ovNumber', 'ovInfo', 'ovDay', 'ovMenu', 'ovSim'].forEach((id) => {
       $(id).addEventListener('click', (e) => {
         if (e.target !== $(id)) return;
-        if (id === 'ovSim' && S.sim.active) { exitSim(true); return; }
         $(id).hidden = true;
       });
     });
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && anyOverlayOpen()) closeAllOverlays();
+      if (e.key === 'Escape' && anyOverlayOpen()) closeOverlaysKeepSim();
     });
   }
 
@@ -2138,6 +2215,7 @@
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(() => {
         fitNames();
+        snapGridPixels();
         fillGridRows();
         fitGridNames();
         if (!$('stopAlert').hidden) fitTextWidth($('saStation'), 16);

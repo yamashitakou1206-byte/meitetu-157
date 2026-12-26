@@ -9,11 +9,11 @@
 <script>if (window.navigator.standalone === true) document.documentElement.classList.add('ios-standalone');</script>
 <title>名鉄 運転士用スタフ風タイムテーブル</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="manifest" href="manifest.webmanifest?v=18">
+<link rel="manifest" href="manifest.webmanifest?v=19">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="css/style.css?v=18">
+<link rel="stylesheet" href="css/style.css?v=19">
 </head>
 <body>
 <div id="app">
@@ -202,6 +202,7 @@
       <button class="menu-item" id="mnuSec" type="button">秒表示（推定）</button>
       <button class="menu-item" id="mnuStopTest" type="button">停車確認画面テスト</button>
       <button class="menu-item" id="mnuSim" type="button">走行シミュレート（テスト）</button>
+      <button class="menu-item" id="mnuSimExit" type="button" hidden>シミュレーション終了（実時刻へ）</button>
       <button class="menu-item" id="mnuInfo" type="button">データ情報</button>
       <div class="menu-sep"></div>
       <button class="menu-item danger" id="mnuReset" type="button">この列車の入力内容をリセット</button>
@@ -265,10 +266,10 @@
     </div>
   </div>
 
-  <!-- シミュレーション中だけ表示する細いバー（v16: 廃止。⋮メニュー→「走行シミュレート（テスト）」のモーダル内だけで操作） -->
+  <!-- シミュレーション中だけ表示する細いバー（v16: 廃止。v19: モーダルを閉じてもシミュレーションは継続し、⋮メニューの「シミュレーション終了（実時刻へ）」またはモーダル内の黄色い「現在時刻に戻す（シミュレーション終了）」で終了） -->
 
   <div id="toast" class="toast" hidden></div>
 </div>
-<script src="js/app.js?v=18"></script>
+<script src="js/app.js?v=19"></script>
 </body>
 </html>
