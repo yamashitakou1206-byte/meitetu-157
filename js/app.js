@@ -9,10 +9,10 @@
   const $ = (id) => document.getElementById(id);
   const SKEY = 'meitetsuStaff.v1.settings';
   const TKEY_PREFIX = 'meitetsuStaff.v1.train.';
-  // v13: データJSONのキャッシュ版。index.html の css/js の ?v=13 と同期させる。
+  // v14: データJSONのキャッシュ版。index.html の css/js の ?v=14 と同期させる。
   // v9 では data/*.json を ?v= なしの force-cache で取得していたため、v8 時点の旧データ
   // （河和行きが河和口止まり）が端末のHTTPキャッシュに残り続けていた。
-  const DATA_VER = 13;
+  const DATA_VER = 14;
 
   const DAY_LABEL = { weekday: '平日', holiday: '土・休日' };
   const LINE_SHORT = {
@@ -833,7 +833,9 @@
     rows.forEach((r) => {
       // v13: 乗務区切替駅（神宮前・上小田井）の行そのものから灰色表示にする（外・〇〇の区切り行は出さない）
       const bHere = bByStation.get(r.i);
-      if (bHere) outsideB = Object.assign({ id: `out:${bHere.stationId}` }, bHere);
+      // v14: 解除キーの接頭辞を out: → out14: に変更（v8〜v13 で端末に保存された旧 unlock が
+      //  v14 でも灰色を隠し続けないように、一度だけ自動で灰色表示に戻す。他の入力値はそのまま）。
+      if (bHere) outsideB = Object.assign({ id: `out14:${bHere.stationId}` }, bHere);
       const tr = document.createElement('tr');
       tr.dataset.idx = String(r.i);
       const name = S.stations[st[r.i][0]] || '';
@@ -1782,7 +1784,8 @@
         <li><b>発車時刻30秒前の赤点滅（v10・v11）</b>: 乗務開始中または走行シミュレート中に、時刻表で次の停車駅の行を選ぶと、その1つ上の停車駅（これから発車する駅）の<b>発車時刻の30秒前から発車時刻まで</b>、<b>右パネルの時計枠（アナログ時計＋デジタル時刻）がピンク赤に点滅</b>し（v11 で v9 と同じ1秒周期の点滅に戻しました。端末の「視差効果を減らす」設定では点滅せず静止した光）、選んだ行がコーラル色（赤橙）になります。下に「▲ 発車まで残り 00:25（金山発）」のような残り秒数を表示します。<b>発車時刻になると消灯</b>し、通常の白い時計枠・黄橙の選択行に戻ります。発車まで30秒より前は点灯しません（v9 の「30秒以上前から常に点滅」は廃止）。乗務開始・シミュレート外で行を選んでも点灯しません。始発駅の行（1つ上の停車駅がない）は対象外です。</li>
         <li><b>停車確認の予告画面（v12）</b>: 停車駅に近づくと（乗務開始中・走行シミュレート中は到着60秒前から、⋮メニュー「停車確認画面テスト」でも）、まず<b>白地に赤文字の予告画面</b>（{両数}両・{駅}停車・着時刻・発時刻、ボタンなし）を<b>5秒間</b>表示し、5秒後に従来の<b>赤い停車確認画面</b>（黄色い「停車確認」ボタン）へ自動で切り替わります。予告画面をタップすると待たずに赤い確認画面へ進みます。列車の変更・乗務終了・シミュレーション終了・停車確認で5秒のタイマーは解除されます。</li>
         <li><b>フォント（v12）</b>: 実機タブレットの写真に合わせ、iOS/iPadOS 標準の <b>Hiragino Sans</b>（ヒラギノ角ゴシック）を最優先にしました（Apple 端末以外は Yu Gothic → Noto Sans JP）。</li>
-        <li><b>データの更新（v12・v13）</b>: 時刻表データ（data/*.json）は版番号 <code>?v=13</code> を付けて読み込むようにし、古いデータが端末のキャッシュに残って「河和行きが河和口止まり」と表示され続ける問題を解消しました（v9 で河和までの停車駅・終着を修正済み）。v13 では停車確認画面（予告・赤い確認）と右パネルの背景・枠線が端末の画面下端（ホームインジケータの領域も含む）まで隙間なく伸びるようにしました。</li>
+        <li><b>データの更新（v12〜v14）</b>: 時刻表データ（data/*.json）は版番号 <code>?v=14</code> を付けて読み込むようにし、古いデータが端末のキャッシュに残って「河和行きが河和口止まり」と表示され続ける問題を解消しました（v9 で河和までの停車駅・終着を修正済み）。v13 では停車確認画面（予告・赤い確認）と右パネルの背景・枠線が端末の画面下端（ホームインジケータの領域も含む）まで隙間なく伸びるようにしました。</li>
+        <li><b>灰色表示と明るさ（v14）</b>: トップバーの ＋ で明るさを上げている端末（例: 135%）では、画面全体を明るくする処理（filter: brightness）で通常行も灰色行も白（255）に飽和し、灰色の網掛けが全列車で見えなくなっていました（v13 の不具合）。v14 では行の地色を明るさに合わせて補正し、明るさ 55〜135% のどの設定でも通常行 <code>#e9eaec</code> と灰色行 <code>#d4d6d8</code> がはっきり見えるようにしました。また v8〜v13 で端末に保存された「灰色表示を解除」の記録は一度だけ自動でリセットされ、更新後はすべての対象列車が灰色表示に戻ります（両数・メモなど他の入力はそのまま。列車ごとの ⋮「この列車の入力内容をリセット」でも灰色に戻ります）。</li>
         <li>複数路線にまたがる直通列車は、公式PDFの同一列車番号・同一時刻の区間を連結して1本の列車として表示しています（区間で種別が変わる列車は種別バーのツールチップに表示）。</li>
         <li>同じ列車番号が別路線に複数ある場合（例: 平日「980」は名古屋本線・三河線・尾西線に各1本）は、列車番号入力後に選択肢を表示します。</li>
         <li>知多新線の「富貴→内海」区間の単独列車は公式PDFに種別欄がないため<b>普通</b>として扱っています。</li>
@@ -2030,10 +2033,33 @@
     });
   }
 
+  // v14: 明るさ（#app の filter: brightness(f)）と灰色表示の両立。
+  // 原因（v13 の不具合）: 明るさを上げる（＋ボタンで 135% など）と filter: brightness(1.35) が
+  // 通常行 #e9eaec（233）も灰色行 #d4d6d8（212）も 255 に飽和させ、すべて真っ白に見えて灰色表示が
+  // 全列車で消えていた（IMG_1400 の iPad 実機は明るさ 135% だった）。
+  // 対策: brightness で掛け算される前に、行の地色をあらかじめ f で割った色にして #app に CSS 変数で渡す。
+  //  → 画面上では（100% のときと同じ）通常 #e9eaec・灰色 #d4d6d8 が見える。暗くした f<1 のときは
+  //    灰色が通常行より常に 21 段階（0〜255）暗くなるように補正する。
+  function applyBrightness(b) {
+    const f = Math.max(0.55, Math.min(1.35, (Number(b) || 100) / 100));
+    const st = $('app').style;
+    st.setProperty('--bright', f.toFixed(2));
+    const k = f >= 1 ? f : 1;
+    const pre = (r, g, bl) => `rgb(${Math.min(255, Math.max(0, Math.round(r / k)))},${Math.min(255, Math.max(0, Math.round(g / k)))},${Math.min(255, Math.max(0, Math.round(bl / k)))})`;
+    const nr = 233, ng = 234, nb = 236;   // 通常行 #e9eaec
+    let gr = 212, gg = 214, gb = 216;     // 灰色行 #d4d6d8
+    if (f < 1) { const d = 21 / f; gr = nr - d; gg = ng - d; gb = nb - d; }
+    st.setProperty('--row-bg', pre(nr, ng, nb));
+    st.setProperty('--gray-bg', pre(gr, gg, gb));
+    st.setProperty('--row-active', pre(223, 227, 232));   // #dfe3e8
+    st.setProperty('--gray-active', pre(197, 200, 203));  // #c5c8cb
+    st.setProperty('--now-bg', pre(255, 245, 191));       // #fff5bf（次の停車駅）
+  }
+
   function setBrightness(b) {
     b = Math.max(55, Math.min(135, Math.round(b / 5) * 5));
     S.settings.brightness = b;
-    $('app').style.setProperty('--bright', (b / 100).toFixed(2));
+    applyBrightness(b);
     saveSettings();
     toast(`明るさ ${b}%`);
   }
@@ -2043,7 +2069,7 @@
     loadSettings();
     buildClock();
     bindEvents();
-    $('app').style.setProperty('--bright', ((S.settings.brightness || 100) / 100).toFixed(2));
+    applyBrightness(S.settings.brightness || 100);
 
     try {
       const [stations, meta, dist, overtakes, typeChanges] = await Promise.all([

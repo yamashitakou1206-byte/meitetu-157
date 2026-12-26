@@ -231,7 +231,10 @@ button { cursor: pointer; }
 .grid td {
   border: 1px solid #222326;
   padding: 0 4px; height: clamp(20px, 3.15vh, 33px);
-  white-space: nowrap; overflow: hidden; background: #e9eaec;
+  white-space: nowrap; overflow: hidden;
+  /* v14: 地色は JS の applyBrightness() が --row-bg / --gray-bg として明るさに合わせて補正した値を入れる
+     （filter: brightness で 255 に飽和して灰色が白く飛ばないように）。未設定時は従来の色。 */
+  background: var(--row-bg, #e9eaec);
 }
 .grid td.st { font-size: clamp(10.5px, 1.8vh, 17px); padding-left: 5px; text-align: left; }
 .grid td.tm {
@@ -259,8 +262,8 @@ button { cursor: pointer; }
 .grid tr.passrow.hikae td.tm { color: var(--ink); font-weight: 500; }
 .grid tr.passrow.hikae td.tm .sec { color: inherit; }
 .grid tr.timrow { cursor: pointer; -webkit-user-select: none; user-select: none; }
-.grid tr.timrow:active td { background: #dfe3e8; }
-.grid tr.now td { background: #fff5bf !important; }
+.grid tr.timrow:active td { background: var(--row-active, #dfe3e8); }
+.grid tr.now td { background: var(--now-bg, #fff5bf) !important; }
 /* タップで選んだ停車駅の行（進段）: 実機タブレットの動画同様、行全体を鮮やかな黄橙色に。
    駅名欄をやや濃い橙（#f39814）、時刻欄を黄橙（#f6a81c）にして文字は黒のままくっきり表示。 */
 .grid tr.selrow td { background: #f6a81c !important; color: #111 !important; }
@@ -305,13 +308,13 @@ button { cursor: pointer; }
 }
 /* v13: 「外・名本」などの区切り行は廃止し、乗務区切替駅（神宮前・上小田井）の行そのものから灰色表示にする。 */
 /* 外セクション（乗務区切替の先）の灰色（網掛け）表示 */
-.grid tr.outside-gray td { background: #d4d6d8; color: #222; }
+.grid tr.outside-gray td { background: var(--gray-bg, #d4d6d8); color: #222; }
 .grid tr.outside-gray td.st { font-weight: 500; }
 .grid tr.outside-gray td.tm .sec { color: inherit; }
 .grid tr.outside-gray.passrow td { color: #85888c; }
 .grid tr.outside-gray.passrow.hikae td { color: var(--ink); }
 .grid tr.outside-gray.passrow.hikae td.st { color: #6b6f74; }
-.grid tr.outside-gray:active td { background: #c5c8cb; }
+.grid tr.outside-gray:active td { background: var(--gray-active, #c5c8cb); }
 /* v8: 種別変更枠（{駅}から{新種別}）— v2 の種別色分けと同じ 7 色・太字（v12: Hiragino Sans） */
 .grid tr.sec-typechg td {
   font-size: clamp(12px, 2.2vh, 21px); font-weight: 700; letter-spacing: .06em;
