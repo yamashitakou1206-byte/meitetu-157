@@ -9,10 +9,10 @@
   const $ = (id) => document.getElementById(id);
   const SKEY = 'meitetsuStaff.v1.settings';
   const TKEY_PREFIX = 'meitetsuStaff.v1.train.';
-  // v12: データJSONのキャッシュ版。index.html の css/js の ?v=12 と同期させる。
+  // v13: データJSONのキャッシュ版。index.html の css/js の ?v=13 と同期させる。
   // v9 では data/*.json を ?v= なしの force-cache で取得していたため、v8 時点の旧データ
   // （河和行きが河和口止まり）が端末のHTTPキャッシュに残り続けていた。
-  const DATA_VER = 12;
+  const DATA_VER = 13;
 
   const DAY_LABEL = { weekday: '平日', holiday: '土・休日' };
   const LINE_SHORT = {
@@ -695,11 +695,12 @@
     td.title = `${fmtHMS(sec)}（距離・速度計算による推定値）`;
   }
 
-  // ------------------------------------------------------------------ v8: 乗務区切替（外・{路線略称}）と種別変更枠
+  // ------------------------------------------------------------------ v8/v13: 乗務区切替の灰色表示（外・〇〇）と種別変更枠
   // 名鉄の乗務員はほぼ全ての列車で神宮前駅で交代する（神宮前駅: 一部の列車を除き運転士・車掌が当駅で交代）。
   // 犬山線と地下鉄鶴舞線・豊田線の直通列車は上小田井で犬山乗務区⇔知立乗務区が交代する。
-  // → 神宮前（例外あり）・上小田井（IY⇔TT2）の駅行の直後に「外・{路線略称}」の区切り行を入れ、それ以降の行を灰色（網掛け）にする。
-  // 灰色表示のどこかをタップすると、その区切りの灰色を解除して通常表示に戻す（列車ごとに S.edits.unlock へ保存、⋮入力リセットで戻る）。
+  // v13: 「外・名本」「外・常滑」などの区切り行は表示せず、乗務区切替駅（神宮前・上小田井）の行そのものから
+  // それ以降の全行を灰色（網掛け）にする（参考写真 IMG_1827 の 778列車: 金山は白、神宮から灰色）。
+  // 灰色行のどれかをタップすると、その列車の灰色をすべて解除して通常表示に戻す（列車ごとに S.edits.unlock へ保存、⋮入力リセットで戻る）。
   const CHAIN_ABBR = {
     NH: '名本', TK: '豊川', GN: '西尾', GN2: '蒲郡', MY: '三河', MU: '三河',
     TT: '豊田', TT2: '鶴舞', TA: '常滑', TA2: '空港', TA3: '河和', TA4: '知多',
@@ -769,31 +770,16 @@
     const arr = d[k];
     return Array.isArray(arr) ? arr : [];
   }
-  function outsideTip(b, locked) {
-    const who = b.nextDep && b.nextDep !== b.startDep
-      ? `乗務区切替: ${b.startDep} → ${b.nextDep}（${b.station}）`
-      : `乗務区切替: ${b.station}で乗務員交代（${b.nextDep || b.startDep}）`;
-    return `${who}${locked ? ' — タップで通常表示に戻す' : ' — 通常表示中（タップで灰色に戻す）'}`;
-  }
-  // 灰色表示のタップ: 解除（forceUnlock）または区切り行のタップで切替
-  function toggleOutsideSection(id, forceUnlock) {
+  // v13: 灰色表示の行をタップ → その列車の灰色表示をすべて解除して通常表示に戻す（区切り行は廃止したので解除のみ）。
+  function unlockOutsideSection(id) {
     if (!id) return;
     const arr = Array.isArray(S.edits.unlock) ? S.edits.unlock.slice() : [];
-    const i = arr.indexOf(id);
-    if (i >= 0) {
-      if (forceUnlock) return;
-      arr.splice(i, 1);
-      S.edits.unlock = arr;
-      saveEdits();
-      renderGrid();
-      toast('乗務区切替の行を灰色表示に戻しました');
-    } else {
-      arr.push(id);
-      S.edits.unlock = arr;
-      saveEdits();
-      renderGrid();
-      toast('灰色表示を通常表示に戻しました');
-    }
+    if (arr.includes(id)) return;
+    arr.push(id);
+    S.edits.unlock = arr;
+    saveEdits();
+    renderGrid();
+    toast('灰色表示を通常表示に戻しました');
   }
 
   function renderGrid() {
@@ -845,6 +831,9 @@
 
     const tbody = document.createElement('tbody');
     rows.forEach((r) => {
+      // v13: 乗務区切替駅（神宮前・上小田井）の行そのものから灰色表示にする（外・〇〇の区切り行は出さない）
+      const bHere = bByStation.get(r.i);
+      if (bHere) outsideB = Object.assign({ id: `out:${bHere.stationId}` }, bHere);
       const tr = document.createElement('tr');
       tr.dataset.idx = String(r.i);
       const name = S.stations[st[r.i][0]] || '';
@@ -911,11 +900,16 @@
         }
       }
       tr.append(tdSt, tdA, tdSym, tdD);
-      // v8: 乗務区切替の外セクション（灰色表示）— 灰色行のどれかをタップすると通常表示に戻る
+      // v8/v13: 乗務区切替の外セクション（灰色表示）— 切替駅の行から末尾まで。灰色行のどれかをタップすると通常表示に戻る
       if (outsideB && !unlocked.has(outsideB.id)) {
         tr.classList.add('outside-gray');
         tr.dataset.outid = outsideB.id;
-        if (tr.classList.contains('timrow')) tr.title = '灰色表示（乗務区切替の外区間） — タップで通常表示に戻す（通常表示後はタップで進段選択）';
+        if (tr.classList.contains('timrow')) {
+          const who = outsideB.nextDep && outsideB.nextDep !== outsideB.startDep
+            ? `乗務区切替: ${outsideB.startDep} → ${outsideB.nextDep}（${outsideB.station}）`
+            : `乗務区切替: ${outsideB.station}で乗務員交代（${outsideB.nextDep || outsideB.startDep}）`;
+          tr.title = `${who} — 灰色表示（乗務区切替の外区間）。タップで通常表示に戻す（通常表示後はタップで進段選択）`;
+        }
       }
       tbody.appendChild(tr);
       // v8: 種別変更枠（{短縮駅名}から{新種別}）— 変更駅の行の直後（種別ごとの色・フォント）
@@ -930,21 +924,6 @@
         tdc.textContent = `${shortName(name)}から${nt}`;
         tb.appendChild(tdc);
         tbody.appendChild(tb);
-      }
-      // v8: 乗務区切替の区切り行（外・{路線略称}）— 切替駅の行の直後
-      const b = bByStation.get(r.i);
-      if (b) {
-        outsideB = Object.assign({ id: `out:${b.stationId}` }, b);
-        const isLocked = !unlocked.has(outsideB.id);
-        const dv = document.createElement('tr');
-        dv.className = 'secrow sec-outside' + (isLocked ? '' : ' unlocked');
-        dv.dataset.outid = outsideB.id;
-        dv.title = outsideTip(outsideB, isLocked);
-        const tdc = document.createElement('td');
-        tdc.colSpan = 4;
-        tdc.textContent = `外・${b.label}`;
-        dv.appendChild(tdc);
-        tbody.appendChild(dv);
       }
     });
 
@@ -1798,12 +1777,12 @@
         <li>公式PDFで着・発の両方の記載がある駅はその時刻を表示し、着時刻がない中間駅は省略せず、<b>発車時刻と同じ分（HH:MM）</b>を着欄に表示しています（秒は推定）。公式PDFで発時刻がない中間駅も同様に着時刻と同じ分を発欄に表示します。始発駅の着欄は空欄、終着駅の発欄は空欄です。</li>
         <li>通過駅は「レ」、着と発の差が2分以上ある駅は「⊗」で表示します（⋮メニューで「通過駅も表示」に切替可）。</li>
         <li>通過駅のうち<b>待避設備のある駅（待避駅）</b>を通過するときは、停車駅の間に小さい駅名で<b>通過時刻</b>だけを表示します（着欄・記号欄は空欄、発欄に15秒刻みの推定通過時刻）。対象は ${(S.overtakes && S.overtakes.loopStations) ? S.overtakes.loopStations.length : 22} 駅: ${(S.overtakes && S.overtakes.loopStations) ? S.overtakes.loopStations.join('・') : ''}（日本語版Wikipedia各駅記事の待避線・待避型ホームによる。2026-03-14改正時点）。⋮メニュー「待避通過時刻を表示」でON/OFF切替（既定ON）。通過時刻は距離・速度計算による推定値を15秒刻みに切り捨てた参考値で、公式時刻ではありません。同じ方向の列車が実際に待避している場合は行のツールチップに「◯◯列車の待避あり」と表示します（注: 2026-03-14平日の872F（新鵜沼→空港）は参考写真と同じく聚楽園 08:31・西ノ口 08:59 通過として表示されますが、現行ダイヤではこの時刻に同方向の待車はいません）。</li>
-        <li>乗務区が変わるタイミング（ほぼ全ての列車で乗務員が交代する<b>神宮前</b>、犬山線と地下鉄鶴舞線・豊田線を直通する列車の<b>上小田井</b>）では、その駅の行の直後に<b>「外・名本」「外・常滑」「外・犬山」「外・鶴舞」</b>のような区切り行（外＝この先は別の乗務区・別の乗務の担当）を入れ、それ以降の行を<b>灰色（網掛け）</b>で表示します。参考写真（名古屋乗務区 745列車 豊川稲荷→弥富）の「神宮前の下に 外・名本、金山から灰色」と同じ表記です（公式データに乗務区の記載がないため、神宮前での乗務員交代と路線の乗務区割当による推定です。神宮前乗務区が本線から乗務する金山・名鉄名古屋・栄生始発の常滑線列車と、金山・名鉄名古屋・栄生で終わる常滑線直通列車は神宮前で区切りません）。<b>灰色表示の行（または区切り行）をタップすると、その区切りの灰色を解除して通常表示に戻ります</b>（列車ごとにこの端末に保存。⋮メニュー「この列車の入力内容をリセット」で灰色表示に戻ります）。</li>
+        <li>乗務区が変わるタイミング（ほぼ全ての列車で乗務員が交代する<b>神宮前</b>、犬山線と地下鉄鶴舞線・豊田線を直通する列車の<b>上小田井</b>）では、<b>切替駅の行そのものから</b>それ以降の行を<b>灰色（網掛け）</b>で表示します（v13 で「外・名本」「外・常滑」などの区切り行は廃止しました。参考写真 IMG_1827 の 778列車では金山は白、神宮から灰色）。公式データに乗務区の記載がないため、神宮前での乗務員交代と路線の乗務区割当による推定です（神宮前乗務区が本線から乗務する金山・名鉄名古屋・栄生始発の常滑線列車と、金山・名鉄名古屋・栄生で終わる常滑線直通列車は神宮前で区切りません）。<b>灰色表示の行のどれかをタップすると、その列車の灰色表示をすべて解除して通常表示に戻ります</b>（列車ごとにこの端末に保存。⋮メニュー「この列車の入力内容をリセット」で灰色表示に戻ります）。</li>
         <li>列車種別が途中で変わる列車（公式PDFの注記「神宮前から準急」「太田川から急行」「名古屋から急行」「須ケ口から普通」など）は、変更駅の行の直後に<b>「神宮から準急」「太田から急行」「名古から急行」「須口から普通」</b>のような<b>種別変更枠</b>を、新しい種別の色・フォントで表示します（普通=黒地白文字、準急=緑、急行=青、快急=水色、特急=赤、快特=白地赤文字、μＳ=黒地黄文字。画面上部の種別バーと同じ配色）。</li>
         <li><b>発車時刻30秒前の赤点滅（v10・v11）</b>: 乗務開始中または走行シミュレート中に、時刻表で次の停車駅の行を選ぶと、その1つ上の停車駅（これから発車する駅）の<b>発車時刻の30秒前から発車時刻まで</b>、<b>右パネルの時計枠（アナログ時計＋デジタル時刻）がピンク赤に点滅</b>し（v11 で v9 と同じ1秒周期の点滅に戻しました。端末の「視差効果を減らす」設定では点滅せず静止した光）、選んだ行がコーラル色（赤橙）になります。下に「▲ 発車まで残り 00:25（金山発）」のような残り秒数を表示します。<b>発車時刻になると消灯</b>し、通常の白い時計枠・黄橙の選択行に戻ります。発車まで30秒より前は点灯しません（v9 の「30秒以上前から常に点滅」は廃止）。乗務開始・シミュレート外で行を選んでも点灯しません。始発駅の行（1つ上の停車駅がない）は対象外です。</li>
         <li><b>停車確認の予告画面（v12）</b>: 停車駅に近づくと（乗務開始中・走行シミュレート中は到着60秒前から、⋮メニュー「停車確認画面テスト」でも）、まず<b>白地に赤文字の予告画面</b>（{両数}両・{駅}停車・着時刻・発時刻、ボタンなし）を<b>5秒間</b>表示し、5秒後に従来の<b>赤い停車確認画面</b>（黄色い「停車確認」ボタン）へ自動で切り替わります。予告画面をタップすると待たずに赤い確認画面へ進みます。列車の変更・乗務終了・シミュレーション終了・停車確認で5秒のタイマーは解除されます。</li>
         <li><b>フォント（v12）</b>: 実機タブレットの写真に合わせ、iOS/iPadOS 標準の <b>Hiragino Sans</b>（ヒラギノ角ゴシック）を最優先にしました（Apple 端末以外は Yu Gothic → Noto Sans JP）。</li>
-        <li><b>データの更新（v12）</b>: 時刻表データ（data/*.json）は版番号 <code>?v=12</code> を付けて読み込むようにし、古いデータが端末のキャッシュに残って「河和行きが河和口止まり」と表示され続ける問題を解消しました（v9 で河和までの停車駅・終着を修正済み）。</li>
+        <li><b>データの更新（v12・v13）</b>: 時刻表データ（data/*.json）は版番号 <code>?v=13</code> を付けて読み込むようにし、古いデータが端末のキャッシュに残って「河和行きが河和口止まり」と表示され続ける問題を解消しました（v9 で河和までの停車駅・終着を修正済み）。v13 では停車確認画面（予告・赤い確認）と右パネルの背景・枠線が端末の画面下端（ホームインジケータの領域も含む）まで隙間なく伸びるようにしました。</li>
         <li>複数路線にまたがる直通列車は、公式PDFの同一列車番号・同一時刻の区間を連結して1本の列車として表示しています（区間で種別が変わる列車は種別バーのツールチップに表示）。</li>
         <li>同じ列車番号が別路線に複数ある場合（例: 平日「980」は名古屋本線・三河線・尾西線に各1本）は、列車番号入力後に選択肢を表示します。</li>
         <li>知多新線の「富貴→内海」区間の単独列車は公式PDFに種別欄がないため<b>普通</b>として扱っています。</li>
@@ -1924,17 +1903,12 @@
     });
 
     // timetable grid: 停車駅の行をタップで選択（進段）。
-    // v8: 灰色（外セクション）の行・区切り行をタップしたときは灰色を解除して通常表示に戻す。
+    // v13: 灰色（外セクション）の行をタップしたときは、その列車の灰色表示をすべて解除して通常表示に戻す（1回目のタップでは行選択しない）。
     $('ttGrid').addEventListener('click', (e) => {
-      const sec = e.target.closest('tr.secrow');
-      if (sec) {
-        if (sec.dataset.outid) toggleOutsideSection(sec.dataset.outid, false);
-        return;
-      }
       const tr = e.target.closest('tr[data-idx]');
       if (!tr) return;
       if (tr.classList.contains('outside-gray')) {
-        toggleOutsideSection(tr.dataset.outid, true);
+        unlockOutsideSection(tr.dataset.outid);
         return;
       }
       if (!tr.classList.contains('timrow')) return;
