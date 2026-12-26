@@ -3,7 +3,8 @@
    Reference: user photo of a driver's tablet timetable screen
    ========================================================= */
 :root {
-  --bg: #e7e8ea;
+  /* v15: 通常行を純白 #ffffff にしたのに合わせ、地色も真っ白にして画面全体の灰色っぽい色被りを無くす */
+  --bg: #ffffff;
   --bar: #f1f2f4;
   --ink: #1c1c1c;
   --line: #1f2022;
@@ -232,9 +233,10 @@ button { cursor: pointer; }
   border: 1px solid #222326;
   padding: 0 4px; height: clamp(20px, 3.15vh, 33px);
   white-space: nowrap; overflow: hidden;
-  /* v14: 地色は JS の applyBrightness() が --row-bg / --gray-bg として明るさに合わせて補正した値を入れる
-     （filter: brightness で 255 に飽和して灰色が白く飛ばないように）。未設定時は従来の色。 */
-  background: var(--row-bg, #e9eaec);
+  /* v15: 通常行は純白 #ffffff、灰色行は #d4d6d8（差 43）。
+     地色は JS の applyBrightness() が --row-bg / --gray-bg として明るさに合わせて補正した値を入れる
+     （filter: brightness で 255 に飽和して灰色が白く飛ばないように）。未設定時は上の既定色。 */
+  background: var(--row-bg, #ffffff);
 }
 .grid td.st { font-size: clamp(10.5px, 1.8vh, 17px); padding-left: 5px; text-align: left; }
 .grid td.tm {
@@ -262,7 +264,7 @@ button { cursor: pointer; }
 .grid tr.passrow.hikae td.tm { color: var(--ink); font-weight: 500; }
 .grid tr.passrow.hikae td.tm .sec { color: inherit; }
 .grid tr.timrow { cursor: pointer; -webkit-user-select: none; user-select: none; }
-.grid tr.timrow:active td { background: var(--row-active, #dfe3e8); }
+.grid tr.timrow:active td { background: var(--row-active, #eef0f2); }
 .grid tr.now td { background: var(--now-bg, #fff5bf) !important; }
 /* タップで選んだ停車駅の行（進段）: 実機タブレットの動画同様、行全体を鮮やかな黄橙色に。
    駅名欄をやや濃い橙（#f39814）、時刻欄を黄橙（#f6a81c）にして文字は黒のままくっきり表示。 */
@@ -306,7 +308,7 @@ button { cursor: pointer; }
   text-align: center; vertical-align: middle;
   padding: 0 4px; letter-spacing: .08em; white-space: nowrap; overflow: hidden;
 }
-/* v13: 「外・名本」などの区切り行は廃止し、乗務区切替駅（神宮前・上小田井）の行そのものから灰色表示にする。 */
+/* v13: 「外・名本」などの区切り行は廃止。v15: 乗務区切替駅（神宮前・上小田井）の行そのものは白のままにし、その次の行から灰色表示にする。 */
 /* 外セクション（乗務区切替の先）の灰色（網掛け）表示 */
 .grid tr.outside-gray td { background: var(--gray-bg, #d4d6d8); color: #222; }
 .grid tr.outside-gray td.st { font-weight: 500; }
