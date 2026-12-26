@@ -12,7 +12,7 @@
   // v15: データJSONのキャッシュ版。index.html の css/js の ?v=15 と同期させる。
   // v9 では data/*.json を ?v= なしの force-cache で取得していたため、v8 時点の旧データ
   // （河和行きが河和口止まり）が端末のHTTPキャッシュに残り続けていた。
-  const DATA_VER = 15;
+  const DATA_VER = 16;
 
   const DAY_LABEL = { weekday: '平日', holiday: '土・休日' };
   const LINE_SHORT = {
@@ -545,34 +545,13 @@
   function renderAll() {
     renderTitle();
     renderHeader();
-    renderNoteBar();
     renderGrid();
     renderSide();
     renderDaySegs();
     updateRunningHighlight();
   }
 
-  function renderNoteBar() {
-    const bar = $('noteBar');
-    const t = S.train;
-    if (!t) { bar.hidden = true; return; }
-    const parts = [];
-    if (t.tt && t.tt.length > 1) parts.push(`区間で種別が変わります: ${t.tt.join(' → ')}`);
-    for (const mk of (t.m || [])) {
-      if (mk === '一部') parts.push('一部特別車');
-      if (mk === 'μS' || mk === 'μＳ') parts.push('全車特別車（ミュースカイ）');
-    }
-    if (t.n) t.n.split('／').forEach((x) => { if (x) parts.push(x); });
-    if (t.star) parts.push('＊印: 運転日にご注意');
-    if (t._sub) parts.push('地下鉄線内のみ運転（名鉄列車番号なし）');
-    const uniq = parts.filter((p, i) => parts.indexOf(p) === i);
-    if (uniq.length) {
-      bar.hidden = false;
-      bar.textContent = `公式PDF注記: ${uniq.join(' ／ ')}`;
-    } else {
-      bar.hidden = true;
-    }
-  }
+  // v16: 下部の「公式PDF注記: …」バーは廃止（ユーザー要望 #1181）。データ元は ⋮メニュー「データ情報」で確認できる。
 
   // v6: 画面上部は「乗務区」表記（路線名の羅列をやめる）。
   // 実際の名鉄の乗務員区所（乗務区／運輸区）への路線別マッピング。
@@ -822,7 +801,8 @@
     });
 
     const colgroup = document.createElement('colgroup');
-    [25, 34, 9, 32].forEach((w) => {
+    // v16: IMG_1086 実測の列比率（駅名 19.3%／着 37.5%／記号 5.9%／発 37.3%）
+    [19.3, 37.5, 5.9, 37.3].forEach((w) => {
       const c = document.createElement('col');
       c.style.width = w + '%';
       colgroup.appendChild(c);
@@ -931,22 +911,80 @@
       if (bHere) outsideB = Object.assign({ id: `out14:${bHere.stationId}` }, bHere);
     });
 
-    // fill empty ruled rows so that the table looks like a full sheet (as in the photo)
-    const MIN_ROWS = 12;
-    if (rows.length < MIN_ROWS) {
-      for (let k = rows.length; k < MIN_ROWS; k++) {
-        const tr = document.createElement('tr');
-        tr.className = 'filler';
-        for (let c = 0; c < 4; c++) {
-          const td = document.createElement('td');
-          tr.appendChild(td);
-        }
-        tbody.appendChild(tr);
-      }
-    }
-    table.classList.toggle('fill', rows.length <= MIN_ROWS);
     table.appendChild(tbody);
+    fillGridRows();
+    fitGridNames();
     applyRowSelection(false);
+  }
+
+  // v16: IMG_1086 と同じく、停車駅の下に空の罫線行を画面下端（表の下端）まで埋める。
+  // 行の高さは CSS の 4.10vh（iPad 820×1180 で 48.4px）で固定し、伸縮させない。
+  // 端数は最後の空行を部分的な高さにして下端 gap 0px に合わせる（長い列車で画面を超えるときは空行を入れずスクロール）。
+  function fillGridRows() {
+    const wrap = $('gridWrap');
+    const table = $('ttGrid');
+    if (!wrap || !table) return;
+    table.querySelectorAll('tr.filler').forEach((tr) => tr.remove());
+    const tbody = table.querySelector('tbody');
+    if (!tbody) return;
+    const rowTr = tbody.querySelector('tr');
+    if (!rowTr) return;
+    const firstCell = rowTr.querySelector('td');
+    if (!firstCell) return;
+    const avail = wrap.clientHeight;
+    if (avail <= 0) return;
+    // 行ピッチを実測（border-collapse の罫線共有を考慮して 2 行以上あれば差分から）
+    const rows = [...tbody.children];
+    let rowH = firstCell.getBoundingClientRect().height;
+    if (rows.length >= 2) {
+      const h2 = rows[1].getBoundingClientRect().top - rows[0].getBoundingClientRect().top;
+      if (h2 > 4) rowH = h2;
+    }
+    if (rowH < 4) return;
+    const existing = rows.length;
+    const curH = tbody.getBoundingClientRect().height;
+    const fullFillers = Math.max(0, Math.floor(avail / rowH) - existing);
+    for (let k = 0; k < fullFillers; k++) {
+      const tr = document.createElement('tr');
+      tr.className = 'filler';
+      for (let c = 0; c < 4; c++) tr.appendChild(document.createElement('td'));
+      tbody.appendChild(tr);
+    }
+    const rem = avail - (curH + fullFillers * rowH) - 1;
+    if (rem > 4) {
+      // 最後の空行は残り高さぶんだけ（画面下端までピッタリ埋める）
+      const tr = document.createElement('tr');
+      tr.className = 'filler filler-part';
+      for (let c = 0; c < 4; c++) {
+        const td = document.createElement('td');
+        td.style.height = rem.toFixed(1) + 'px';
+        tr.appendChild(td);
+      }
+      tbody.appendChild(tr);
+    }
+  }
+
+  // v16: 駅名欄が狭くなった（IMG_1086 の幅）ので、収まらない駅名は欄に合わせて自動縮小（省略しない）。
+  // 描画結果は変わらないよう、まず td の内容の実幅を canvas で測ってから 1 回だけ縮小率を当てる。
+  function fitGridNames() {
+    const ctx = document.createElement('canvas').getContext('2d');
+    document.querySelectorAll('#ttGrid td.st').forEach((td) => {
+      td.style.fontSize = '';
+      const txt = td.textContent || '';
+      if (!txt || !ctx) return;
+      const cs = getComputedStyle(td);
+      let size = parseFloat(cs.fontSize) || 16;
+      const padL = parseFloat(cs.paddingLeft) || 0;
+      const padR = parseFloat(cs.paddingRight) || 0;
+      const inner = td.clientWidth - padL - padR;
+      if (inner <= 0) return;
+      ctx.font = `${cs.fontWeight} ${size}px ${cs.fontFamily}`;
+      const w = ctx.measureText(txt).width;
+      if (w > inner) {
+        size = Math.min(size, Math.max(9, size * inner / w * 0.99));
+        td.style.fontSize = size.toFixed(1) + 'px';
+      }
+    });
   }
 
   // ------------------------------------------------------------------ 進段（タップで選んだ停車駅の行を黄橙色に）
@@ -1055,7 +1093,6 @@
       S.edits.runAuto = true;
       saveEdits();
       $('fRun').value = name;
-      renderRunAutoBtn();
     }
   }
 
@@ -1065,19 +1102,9 @@
     $('fCarBadge').textContent = S.edits.carBadge != null ? (S.edits.carBadge || '·') : '簡';
     $('fSlow').value = S.edits.slow != null ? S.edits.slow : '';
     $('fNote').value = S.edits.note != null ? S.edits.note : '';
-    renderRunAutoBtn();
   }
 
-  // 走行地点の自動更新状態（自動 / 手入力）ボタン
-  function renderRunAutoBtn() {
-    const b = $('btnRunAuto');
-    if (!b) return;
-    const auto = S.edits.runAuto !== false;
-    b.classList.toggle('on', auto);
-    b.classList.toggle('manual', !auto);
-    b.textContent = auto ? '自動' : '自動に戻す';
-    b.title = auto ? '走行地点は乗務開始・シミュレート中に現在位置へ自動更新されます' : 'タップで自動更新に戻す';
-  }
+  // v16: 走行地点の「自動」ピル（緑文字）は廃止したが、自動更新の状態管理（S.edits.runAuto）はそのまま使う。
 
   function renderDaySegs() {
     document.querySelectorAll('#listDaySeg button').forEach((b) => b.classList.toggle('on', b.dataset.day === S.listDay));
@@ -1167,27 +1194,18 @@
   function updateRunningHighlight(curSec) {
     const rows = document.querySelectorAll('#ttGrid tr[data-idx]');
     rows.forEach((r) => r.classList.remove('now'));
-    const ns = $('nextStop');
-    if ((!S.running && !S.sim.active) || !S.train) { ns.hidden = true; return; }
+    // v16: 時計下の緑文字キャプション「▲ 次の停車駅: …」は廃止（ユーザー要望 #1169）。行の黄色ハイライトは続ける。
+    if ((!S.running && !S.sim.active) || !S.train) return;
     if (curSec == null) curSec = activeSec();
-    const showSec = S.settings.showSec !== false;
     const stops = stopList(S.train);
     let next = null;
     for (const s of stops) {
       const depSec = s.depSec != null ? s.depSec : s.arrSec;   // 次の停車駅（終着は到着時刻）
       if (depSec != null && depSec >= curSec) { next = s; break; }
     }
-    if (!next) {
-      ns.hidden = false;
-      ns.textContent = '全停車駅を通過（運転終了）';
-      return;
-    }
+    if (!next) return;
     const row = document.querySelector(`#ttGrid tr[data-idx="${next.i}"]`);
     if (row) row.classList.add('now');
-    const name = shortName(next.name);
-    const ttSec = next.depSec != null ? next.depSec : next.arrSec;
-    ns.hidden = false;
-    ns.textContent = `▲ 次の停車駅: ${name} ${showSec ? fmtHMS(ttSec) : fmtHMFromSec(ttSec)}`;
   }
 
   // ------------------------------------------------------------------ stop confirmation alert
@@ -1448,16 +1466,15 @@
       else S.sim.sec = tl.startSec - 70;   // 発車70秒前（停車確認の60秒前より手前）から開始
     }
     hideStopAlert();
-    $('simBar').hidden = false;
+    // v16: 画面下に浮かぶ SIM バーは廃止。シミュレートは ⋮メニューのモーダル内で操作する。
     setSimPlaying(false);
     tickClock();
   }
 
   function exitSim(silent) {
-    if (!S.sim.active) { $('simBar').hidden = true; $('ovSim').hidden = true; return; }
+    if (!S.sim.active) { $('ovSim').hidden = true; return; }
     S.sim.active = false;
     S.sim.playing = false;
-    $('simBar').hidden = true;
     $('ovSim').hidden = true;
     if (S.alert && S.alert.mode === 'sim') hideStopAlert();
     setSimPlaying(false);
@@ -1472,8 +1489,6 @@
     if (on) S.sim.lastTs = Date.now();
     const pl = $('simPlay');
     if (pl) pl.textContent = S.sim.playing ? '⏸ 一時停止' : '▶ 再生';
-    const bp = $('simBarPlay');
-    if (bp) bp.textContent = S.sim.playing ? '⏸' : '▶';
   }
 
   function simSetSec(sec) {
@@ -1490,8 +1505,6 @@
     if (!tl || tl.startSec == null) return;
     const tStr = fmtHMS(Math.floor(S.sim.sec));
     const st = $('simTime'); if (st) st.textContent = tStr;
-    const bt = $('simBarTime'); if (bt) bt.textContent = tStr;
-    const br = $('simBarRate'); if (br) br.textContent = `${S.sim.rate}×`;
     const b = simBounds();
     if (b) {
       const rg = $('simRange');
@@ -1786,7 +1799,8 @@
         <li><b>発車時刻30秒前の赤点滅（v10・v11）</b>: 乗務開始中または走行シミュレート中に、時刻表で次の停車駅の行を選ぶと、その1つ上の停車駅（これから発車する駅）の<b>発車時刻の30秒前から発車時刻まで</b>、<b>右パネルの時計枠（アナログ時計＋デジタル時刻）がピンク赤に点滅</b>し（v11 で v9 と同じ1秒周期の点滅に戻しました。端末の「視差効果を減らす」設定では点滅せず静止した光）、選んだ行がコーラル色（赤橙）になります。下に「▲ 発車まで残り 00:25（金山発）」のような残り秒数を表示します。<b>発車時刻になると消灯</b>し、通常の白い時計枠・黄橙の選択行に戻ります。発車まで30秒より前は点灯しません（v9 の「30秒以上前から常に点滅」は廃止）。乗務開始・シミュレート外で行を選んでも点灯しません。始発駅の行（1つ上の停車駅がない）は対象外です。</li>
         <li><b>停車確認の予告画面（v12）</b>: 停車駅に近づくと（乗務開始中・走行シミュレート中は到着60秒前から、⋮メニュー「停車確認画面テスト」でも）、まず<b>白地に赤文字の予告画面</b>（{両数}両・{駅}停車・着時刻・発時刻、ボタンなし）を<b>5秒間</b>表示し、5秒後に従来の<b>赤い停車確認画面</b>（黄色い「停車確認」ボタン）へ自動で切り替わります。予告画面をタップすると待たずに赤い確認画面へ進みます。列車の変更・乗務終了・シミュレーション終了・停車確認で5秒のタイマーは解除されます。</li>
         <li><b>フォント（v12）</b>: 実機タブレットの写真に合わせ、iOS/iPadOS 標準の <b>Hiragino Sans</b>（ヒラギノ角ゴシック）を最優先にしました（Apple 端末以外は Yu Gothic → Noto Sans JP）。</li>
-        <li><b>データの更新（v12〜v15）</b>: 時刻表データ（data/*.json）は版番号 <code>?v=15</code> を付けて読み込むようにし、古いデータが端末のキャッシュに残って「河和行きが河和口止まり」と表示され続ける問題を解消しました（v9 で河和までの停車駅・終着を修正済み）。v13 では停車確認画面（予告・赤い確認）と右パネルの背景・枠線が端末の画面下端（ホームインジケータの領域も含む）まで隙間なく伸びるようにしました。</li>
+        <li><b>実機写真の比率再現（v16）</b>: 実機タブレットの写真 IMG_1086 に合わせ、左ペイン 62.8%／右ペイン 37.2%、時刻表は左ペインの 81.5%（駅名19.3%・着37.5%・記号5.9%・発37.3%、右側は余白）、行の高さは画面高の 4.10%（iPad 820×1180 で 48.4px）、停車駅の下に空の罫線行を画面下端まで埋めて表示します。文字も写真の比率に合わせて大きくしました（普通／急行などの種別バー、駅名・時刻・秒、発着・設定番号、乗務開始、時計・デジタル時刻、右パネルの見出し・個人通告など）。<br>また、乗務中の緑文字のボタン表示（乗務中は黒文字の「乗務終了」に変更）・時計下の「▲ 次の停車駅」・走行地点の「自動」ピル、画面下に浮かぶ SIM バー、最下部の「公式PDF注記」バーを廃止しました（緑の徐行バー・準急の色・時計の赤点滅と「▲ 発車まで残り」はそのまま）。走行シミュレートは ⋮メニューのモーダル内で操作し、モーダルを閉じると終了します。</li>
+        <li><b>データの更新（v12〜v16）</b>: 時刻表データ（data/*.json）は版番号 <code>?v=16</code> を付けて読み込むようにし、古いデータが端末のキャッシュに残って「河和行きが河和口止まり」と表示され続ける問題を解消しました（v9 で河和までの停車駅・終着を修正済み）。v13 では停車確認画面（予告・赤い確認）と右パネルの背景・枠線が端末の画面下端（ホームインジケータの領域も含む）まで隙間なく伸びるようにしました。</li>
         <li><b>灰色表示と明るさ（v14）</b>: トップバーの ＋ で明るさを上げている端末（例: 135%）では、画面全体を明るくする処理（filter: brightness）で通常行も灰色行も白（255）に飽和し、灰色の網掛けが全列車で見えなくなっていました（v13 の不具合）。v14 では行の地色を明るさに合わせて補正し、明るさ 55〜135% のどの設定でも灰色行 <code>#d4d6d8</code> が白く飛ばずはっきり見えるようにしました。v15 では通常行を純白 <code>#ffffff</code> にしたので、明るさ 100% でも 135% でも通常行は真っ白・灰色行は <code>#d4d6d8</code> のままです。また v8〜v13 で端末に保存された「灰色表示を解除」の記録は一度だけ自動でリセットされ、更新後はすべての対象列車が灰色表示に戻ります（両数・メモなど他の入力はそのまま。列車ごとの ⋮「この列車の入力内容をリセット」でも灰色に戻ります）。</li>
         <li>複数路線にまたがる直通列車は、公式PDFの同一列車番号・同一時刻の区間を連結して1本の列車として表示しています（区間で種別が変わる列車は種別バーのツールチップに表示）。</li>
         <li>同じ列車番号が別路線に複数ある場合（例: 平日「980」は名古屋本線・三河線・尾西線に各1本）は、列車番号入力後に選択肢を表示します。</li>
@@ -1811,6 +1825,7 @@
 
   // ------------------------------------------------------------------ overlays
   function closeAllOverlays() {
+    if (S.sim.active) exitSim(true);
     ['ovNumber', 'ovList', 'ovMenu', 'ovInfo', 'ovDay', 'ovSim'].forEach((id) => { const el = $(id); if (el) el.hidden = true; });
   }
   function anyOverlayOpen() {
@@ -1860,19 +1875,8 @@
       } else {
         S.edits.runAuto = false;
       }
-      renderRunAutoBtn();
     });
-    $('btnRunAuto').addEventListener('click', () => {
-      S.edits.runAuto = true;
-      saveEdits();
-      renderRunAutoBtn();
-      if (S.running || S.sim.active) {
-        updateLivePosition(activeSec());
-        toast('走行地点を現在位置に合わせました（自動）');
-      } else {
-        toast('走行地点: 自動（乗務開始・シミュレート中に現在位置へ更新）');
-      }
-    });
+    // v16: 緑の「自動」ピル（#btnRunAuto）は廃止。走行地点の自動更新はこれまでどおり乗務開始・シミュレート中に動く。
 
     // 停車確認画面
     $('saConfirm').addEventListener('click', confirmStopAlert);
@@ -1882,6 +1886,8 @@
     });
     window.addEventListener('resize', () => {
       fitNames();
+      fillGridRows();
+      fitGridNames();
       if (!$('stopAlert').hidden) fitTextWidth($('saStation'), 16);
     });
     $('fCarBadge').addEventListener('click', () => {
@@ -1891,18 +1897,18 @@
       saveEdits(); renderSide();
     });
 
-    // 乗務開始
+    // 乗務開始（v16: 乗務中のボタン表示は緑文字をやめ、黒文字の「乗務終了」に）
     $('btnStart').addEventListener('click', () => {
       S.running = !S.running;
       $('btnStart').classList.toggle('active', S.running);
       $('btnStart').setAttribute('aria-pressed', String(S.running));
-      $('btnStart').textContent = S.running ? '乗務中（タップで終了）' : '乗務開始';
+      $('btnStart').textContent = S.running ? '乗務終了' : '乗務開始';
       const cur = activeSec();
       if (S.running) { updateRunningHighlight(cur); checkStopAlert(cur); updateLivePosition(cur); toast('乗務開始: 現在時刻から次の停車駅を表示します'); }
       else {
         // v12: 乗務終了時は自動表示の停車確認（予告の5秒タイマー含む）を閉じる
         if (S.alert && S.alert.mode === 'auto') hideStopAlert();
-        $('nextStop').hidden = true; updateRunningHighlight(cur);
+        updateRunningHighlight(cur);
       }
       updateEarlyLight(cur);
     });
@@ -1999,9 +2005,6 @@
       setSimPlaying(!S.sim.playing);
     };
     $('simPlay').addEventListener('click', toggleSimPlay);
-    $('simBarPlay').addEventListener('click', toggleSimPlay);
-    $('simBarOpen').addEventListener('click', () => openSimPanel());
-    $('simBarExit').addEventListener('click', () => exitSim());
     $('simExit').addEventListener('click', () => exitSim());
     $('simRates').addEventListener('click', (e) => {
       const b = e.target.closest('button[data-rate]'); if (!b) return;
@@ -2024,11 +2027,20 @@
     $('simJumpArr').addEventListener('click', () => simJumpTo('arr'));
 
     // generic close buttons & background click
+    // v16: 走行シミュレートのモーダルを閉じたらシミュレーションも終了する（SIM バーが無くなったので、
+    //      閉じたまま裏でテスト時計が動き続ける状態を残さない）。
     document.querySelectorAll('[data-close]').forEach((b) => {
-      b.addEventListener('click', () => { $(b.dataset.close).hidden = true; });
+      b.addEventListener('click', () => {
+        if (b.dataset.close === 'ovSim' && S.sim.active) { exitSim(true); return; }
+        $(b.dataset.close).hidden = true;
+      });
     });
     ['ovNumber', 'ovInfo', 'ovDay', 'ovMenu', 'ovSim'].forEach((id) => {
-      $(id).addEventListener('click', (e) => { if (e.target === $(id)) $(id).hidden = true; });
+      $(id).addEventListener('click', (e) => {
+        if (e.target !== $(id)) return;
+        if (id === 'ovSim' && S.sim.active) { exitSim(true); return; }
+        $(id).hidden = true;
+      });
     });
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && anyOverlayOpen()) closeAllOverlays();
@@ -2124,6 +2136,8 @@
     if (document.fonts && document.fonts.ready) {
       document.fonts.ready.then(() => {
         fitNames();
+        fillGridRows();
+        fitGridNames();
         if (!$('stopAlert').hidden) fitTextWidth($('saStation'), 16);
       }).catch(() => {});
     }

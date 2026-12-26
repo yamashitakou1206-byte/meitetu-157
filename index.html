@@ -9,11 +9,11 @@
 <script>if (window.navigator.standalone === true) document.documentElement.classList.add('ios-standalone');</script>
 <title>名鉄 運転士用スタフ風タイムテーブル</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="manifest" href="manifest.webmanifest?v=15">
+<link rel="manifest" href="manifest.webmanifest?v=16">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;600;700&display=swap">
-<link rel="stylesheet" href="css/style.css?v=15">
+<link rel="stylesheet" href="css/style.css?v=16">
 </head>
 <body>
 <div id="app">
@@ -92,7 +92,6 @@
       <div class="grid-wrap" id="gridWrap">
         <table class="grid" id="ttGrid" aria-label="停車駅時刻"></table>
       </div>
-      <div class="note-bar" id="noteBar" hidden></div>
     </div>
 
     <!-- right panel -->
@@ -111,11 +110,10 @@
         </svg>
         <div class="digi" id="digi">09 : 18 : 06</div>
         <div class="early-cap" id="earlyCap" hidden></div>
-        <div class="next-stop" id="nextStop" hidden></div>
       </div>
 
       <div class="field">
-        <div class="f-head has-btn"><span>走行地点</span><button id="btnRunAuto" class="f-auto on" type="button" title="走行地点の自動更新">自動</button></div>
+        <div class="f-head">走行地点</div>
         <input id="fRun" class="f-input" type="text" autocomplete="off">
       </div>
 
@@ -129,7 +127,7 @@
 
       <div class="side-head2">運転概況確認</div>
 
-      <div class="field">
+      <div class="field slow">
         <div class="f-head green">徐行</div>
         <textarea id="fSlow" class="f-area" rows="2" spellcheck="false"></textarea>
       </div>
@@ -267,18 +265,10 @@
     </div>
   </div>
 
-  <!-- シミュレーション中だけ表示する細いバー -->
-  <div id="simBar" class="sim-bar" hidden>
-    <span class="sim-tag">SIM</span>
-    <span class="sim-now" id="simBarTime">09:20:00</span>
-    <span class="sim-rate" id="simBarRate">1×</span>
-    <button type="button" id="simBarPlay" aria-label="再生・一時停止">▶</button>
-    <button type="button" id="simBarOpen" aria-label="シミュレート操作">操作</button>
-    <button type="button" id="simBarExit" aria-label="シミュレーション終了">✕</button>
-  </div>
+  <!-- シミュレーション中だけ表示する細いバー（v16: 廃止。⋮メニュー→「走行シミュレート（テスト）」のモーダル内だけで操作） -->
 
   <div id="toast" class="toast" hidden></div>
 </div>
-<script src="js/app.js?v=15"></script>
+<script src="js/app.js?v=16"></script>
 </body>
 </html>
