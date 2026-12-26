@@ -254,6 +254,20 @@ button { cursor: pointer; }
 .grid tr.selrow td.tm { font-weight: 600; }
 .grid tr.selrow td.sym { color: #111 !important; }
 .grid tr.selrow td .wait { color: #111; }
+/* v9: 発車時刻30秒以上前の赤点滅（参考動画 X @dedeiu_yoshi 1884617720064524502）。
+   乗務開始中／走行シミュレート中に停車駅行を選び、発車まで30秒以上あるときは
+   右パネルの時計枠（アナログ時計＋デジタル HH:MM:SS の背景）をピンク赤で点滅させ、
+   選んだ行をコーラル（赤橙）にする。30秒を切ると通常の白い時計枠・黄橙の選択行に戻る。 */
+@keyframes early-blink {
+  0%, 100% { background-color: #f4a8b0; }
+  50% { background-color: #e47482; }
+}
+.clock-box.early-blink { animation: early-blink 1s ease-in-out infinite; }
+.grid tr.selrow.early td { background: #eb8b6c !important; color: #111 !important; }
+.grid tr.selrow.early td.st { background: #e57b5b !important; }
+@media (prefers-reduced-motion: reduce) {
+  .clock-box.early-blink { animation: none; background-color: #eda0aa; }
+}
 .grid tr.origrow td.st, .grid tr.destrow td.st { font-weight: 600; }
 .grid td .wait { display: inline-block; transform: translateY(.5px); }
 
